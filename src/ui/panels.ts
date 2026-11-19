@@ -211,17 +211,21 @@ function renderPlayerCard(app: App, p: Player, separateInspection: boolean): HTM
   const act = g.turn.activation;
   const acting = act?.playerId === p.id;
   const card = separateInspection ? h('div', { class: 'card player-card player-actions' }, h('h3', null, `#${p.number} ${p.position}`)) : renderPlayerFacts(app, p, g);
-  if (acting && act) {
+  if (acting && act && !act.awaitingDeclaration) {
     card.appendChild(h('div', { class: 'small muted' }, `${ACTION_NAMES[act.action]} Action · Move Allowance used ${act.maUsed}/${p.ma} · Rushes ${act.rushesUsed}/${E.maxRushes(p)}${act.blitzTarget ? ` · Blitz target ${E.label(E.getPlayer(g, act.blitzTarget))}` : ''}`));
   }
   if (g.phase === 'play' && p.team === g.turn.active && controlledElsewhere(app, p.team)) {
     card.appendChild(h('p', { class: 'muted small' }, remoteHeld(app, p.team) ? 'Coached by the other player.' : 'Coached by the computer.'));
   } else if (g.phase === 'play' && p.team === g.turn.active) {
-    const opts = E.actionOptions(g, p);
-    const grid = h('div', { class: 'actions' });
-    for (const o of opts) grid.appendChild(actionButton(app, o));
-    card.appendChild(h('div', { class: 'section-label' }, acting ? 'Continue this activation' : 'Declare an Action'));
-    card.appendChild(grid);
+    const rage = squigRageButton(app, p, 'roll-squig-rage');
+    const opts = rage ? [] : E.actionOptions(g, p);
+    if (rage) card.appendChild(rage);
+    else {
+      const grid = h('div', { class: 'actions' });
+      for (const o of opts) grid.appendChild(actionButton(app, o));
+      card.appendChild(h('div', { class: 'section-label' }, acting && !act?.awaitingDeclaration ? 'Continue this activation' : 'Declare an Action'));
+      card.appendChild(grid);
+    }
     const reasons = opts.filter((o) => !o.enabled && o.reason);
     if (reasons.length) {
       card.appendChild(
@@ -247,13 +251,20 @@ function renderPlayerCard(app: App, p: Player, separateInspection: boolean): HTM
   return card;
 }
 
+export function squigRageButton(app: App, p: Player, id: string): HTMLElement | null {
+  if (!E.canActivateSquig(app.game, p)) return null;
+  return h('button', { class: 'btn primary', id, title: 'Roll Squig Rage before choosing an action.', onclick: () => {
+    app.runSimple({ kind: 'activateSquig', playerId: p.id });
+  } }, 'Activate and roll Squig Rage');
+}
+
 /** Explicit immediate action; pitch clicks still build editable movement routes. */
 export function standUpButton(app: App, p: Player, id: string): HTMLElement | null {
   const canStand = () => {
     const g = app.game, current = app.player(p.id);
     return current?.location === 'pitch' && current.stance === 'prone' && current.team === g.turn.active
       && g.phase === 'play' && app.st.view === 'play' && !g.pending && !app.st.draft && !app.playbackActive()
-      && !controlledElsewhere(app, current.team) && !!E.actionOptions(g, current).find(o => o.action === 'move' && o.enabled);
+      && !controlledElsewhere(app, current.team) && !E.canActivateSquig(g, current) && !!E.actionOptions(g, current).find(o => o.action === 'move' && o.enabled);
   };
   if (!canStand()) return null;
   return h('button', { class: 'btn', id, title: 'Start a Move Action and stand up now; movement costs and trait rolls still apply.', onclick: () => {
@@ -398,7 +409,7 @@ export function desperateControls(app: App, idSuffix = ''): HTMLElement | null {
   const p = app.player(d.playerId);
   if (!p) return null;
   const act = g.turn.activation;
-  const continuing = !!act && act.playerId === p.id;
+  const continuing = !!act && act.playerId === p.id && !act.awaitingDeclaration;
   const opts: Array<['razzleDazzle' | 'grudgeMatch' | 'setPiece', string]> = [];
   if (!continuing && E.desperateLeft(g, p.team, 'razzleDazzle') && d.action !== 'special') opts.push(['razzleDazzle', 'Razzle-Dazzle: a second, different Action this activation (not two with a Move)']);
   if (!continuing && d.action === 'foul' && E.desperateLeft(g, p.team, 'grudgeMatch')) opts.push(['grudgeMatch', 'Grudge Match: Foul even if the team already did, and no Sent-off']);
@@ -470,7 +481,7 @@ function instructions(app: App): HTMLElement {
   const p = app.player(d.playerId);
   const lines: (string | HTMLElement)[] = [];
   const act = g.turn.activation;
-  const continuing = act?.playerId === d.playerId;
+  const continuing = act?.playerId === d.playerId && !act.awaitingDeclaration;
   if (d.action !== 'block') lines.push('Click squares to build the path — a route may come back through earlier squares, even the start. Backspace takes back the last click (a whole automatic route at once); Cancel drops the plan.');
   if (p?.stance === 'prone' && d.action !== 'block') lines.push(E.hasSkill(p, 'jumpUp') ? 'The player is Prone and stands up for free (Jump Up).' : p.ma <= 2 ? 'The player is Prone: standing up needs a 4+ (MA 2 or less) and uses all their MA.' : 'The player is Prone: standing up costs 3 squares of movement.');
   if (d.action === 'block') lines.push('Click an adjacent Standing opponent to Block.');

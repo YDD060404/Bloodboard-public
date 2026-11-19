@@ -44,6 +44,22 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "activateSquig"
+            },
+            "playerId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "playerId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "endActivation"
             }
           },
@@ -388,6 +404,19 @@
     "Activation": {
       "type": "object",
       "properties": {
+        "awaitingDeclaration": {
+          "description": "Squig Rage has resolved and the coach can now declare an Action.",
+          "type": "object",
+          "properties": {
+            "wasDistracted": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "wasDistracted"
+          ],
+          "additionalProperties": false
+        },
         "playerId": {
           "type": "string"
         },

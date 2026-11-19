@@ -13,7 +13,7 @@
  * See docs/INTERFACE.md and docs/schemas/*.json.
  */
 export * from './types';
-export { actionOptions, activationBlockReason, secureReason, type ActionAvailability } from './actions';
+export { actionOptions, activationBlockReason, canActivateSquig, secureReason, type ActionAvailability } from './actions';
 export { planAction, validateInput, exploreOutcomes, stepNode, type StepNode, type StepBranch, type StepOptions, previewDecision, POLICY_ASSUMPTIONS, type PlanResult, type OutcomeSummary, type BlockAnalysis, type PassAnalysis, type PlanOptions, type OutcomeLeaf, type ExploreOptions, type ExploreResult } from './planner';
 export type { PolicyDecider, Ctx as PlanCtx } from './context';
 export { execute, decide, describeInput, lastEvents } from './engine';

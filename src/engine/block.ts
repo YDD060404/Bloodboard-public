@@ -23,6 +23,8 @@ export interface BlockContext {
    * Appearance and Trickster are ignored, Fend cannot be used.
    */
   ballAndChain?: boolean;
+  /** Squig Rage declared a regular Block. Ball & Chain still makes the follow-up compulsory. */
+  rageChain?: boolean;
   /** Multiple Block (p.132): one of two simultaneous Blocks — no Follow-up. */
   multiple?: boolean;
   /**
@@ -902,13 +904,14 @@ function resolvePush(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: 
 
   // Follow-up (p.63)
   let followed = false;
+  const chainFollow = bc.ballAndChain || bc.rageChain;
   // A Ball & Chain player's movement is compulsory, so Chomped does not stop the move into the target's square (FAQ May 2026 p.124; empty squares already ignore it).
   const cannotFollow = bc.multiple || bc.reach || att.rooted || (isChomped(s, att) && !(bc.ballAndChain && faq2026(s)));
   if (out.moved && !playerAt(s, defFrom) && att.stance === 'standing' && att.pos && eq(att.pos, attFrom) && cannotFollow) {
     ctx.emit('note', bc.multiple ? 'Multiple Block: no Follow-up (p.132).' : bc.reach ? 'Vicious Vines: no Follow-up (p.204).' : `${label(att)} cannot leave their square: no Follow-up.`, bc.multiple ? { page: 132, title: 'Multiple Block' } : bc.reach ? { page: 204, title: 'Maple Highgrove: Vicious Vines' } : att.rooted ? { page: 137, title: 'Take Root' } : { page: 131, title: 'Monstrous Mouth' });
   } else if (out.moved && !playerAt(s, defFrom) && att.stance === 'standing' && att.pos && eq(att.pos, attFrom)) {
     const frenzy = hasSkill(att, 'frenzy') && canUse(att, 'frenzy');
-    const fendBlocks = canUse(def, 'fend') && !jugg && !out.crowd && !bc.ballAndChain ? true : false;
+    const fendBlocks = canUse(def, 'fend') && !jugg && !out.crowd && !chainFollow;
     let fend = false;
     if (fendBlocks && !frenzy) {
       const c = ctx.ask({
@@ -937,7 +940,7 @@ function resolvePush(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: 
     }
     if (fend) {
       ctx.emit('push', `${label(def)} uses Fend: no Follow-up.`, { page: 128, title: 'Fend' });
-    } else if (bc.ballAndChain && ffbParity(s, 7)) {
+    } else if (bc.rageChain || (bc.ballAndChain && ffbParity(s, 7))) {
       followed = true;
       ctx.emit('note', 'Ball & Chain: the player must move into the vacated square.', { page: 124, title: 'Ball & Chain' });
     } else if (frenzy) {

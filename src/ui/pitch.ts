@@ -225,11 +225,12 @@ export function reachFor(app: App): Array<{ c: Coord; rushes: number }> {
   const id = d ? d.playerId : st.selected;
   const p = app.player(id);
   if (!p || p.team !== g.turn.active || p.location !== 'pitch') return [];
+  if (E.canActivateSquig(g, p)) return [];
   if (d) {
     if (!isPathDraft(d) || d.clickMode !== 'path' || st.stage !== 'plan') return [];
   } else {
     const act = g.turn.activation;
-    const continuing = act && act.playerId === p.id && !act.over;
+    const continuing = act && act.playerId === p.id && !act.over && !act.awaitingDeclaration;
     if (!continuing) {
       const mv = E.actionOptions(g, p).find((o) => o.action === 'move');
       if (!mv?.enabled) return [];

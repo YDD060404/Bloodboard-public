@@ -10,7 +10,7 @@
  * Jump), and wrongly-typed fields that used to throw or be coerced.
  */
 
-const PLAYER_KINDS = ['playerAction', 'endActivation', 'forgo', 'endTurn', 'wizard'];
+const PLAYER_KINDS = ['playerAction', 'activateSquig', 'endActivation', 'forgo', 'endTurn', 'wizard'];
 const MATCH_KINDS = ['pregame', 'setupTeam', 'kickoff', 'solidDefence', 'quickSnap', 'endCharge', 'nextDrive', 'mvp', 'swarming', 'dwarfenWisdom', 'weatherMage', 'throwARock', 'coachChange'];
 const ACTIONS = ['move', 'blitz', 'block', 'pass', 'handoff', 'secure', 'foul', 'ttm', 'special'];
 const SPECIALS = ['projectileVomit', 'stab', 'chainsaw', 'breatheFire', 'hypnoticGaze', 'monstrousMouth', 'bombardier', 'punt', 'kickTeamMate', 'ballAndChain'];
@@ -56,6 +56,7 @@ export function inputShapeReason(input: unknown): string | null {
         opt('facing', oneOf(FACINGS), 'x-, x+, y- or y+'),
       );
     }
+    case 'activateSquig':
     case 'forgo':
       return req('playerId', str, 'a player id');
     case 'wizard':

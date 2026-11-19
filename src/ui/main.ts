@@ -576,7 +576,7 @@ export function boot(root: HTMLElement): App {
     if (!sel || sel.team !== g.turn.active) return false;
     if (!reachFor(app).some((r) => r.c.x === c.x && r.c.y === c.y)) return false;
     const act = g.turn.activation;
-    const continuing = act && act.playerId === sel.id && !act.over;
+    const continuing = act && act.playerId === sel.id && !act.over && !act.awaitingDeclaration;
     const action = continuing ? act!.action : 'move';
     if (continuing && !PATH_ACTIONS.includes(action)) return false;
     app.startDraft(action);
@@ -640,10 +640,11 @@ export function boot(root: HTMLElement): App {
     const g = app.game;
     const sel = app.player(app.st.selected);
     if (!sel || !sel.pos || sel.team !== g.turn.active || target.team === sel.team) return false;
+    if (E.canActivateSquig(g, sel)) return false;
     if (target.location === 'pitch' && target.pos && target.stance !== 'standing') {
       // A Prone or Stunned opponent: plan a Foul, with a route next to them (p.69).
       const act0 = g.turn.activation;
-      const cont0 = !!act0 && act0.playerId === sel.id && !act0.over;
+      const cont0 = !!act0 && act0.playerId === sel.id && !act0.over && !act0.awaitingDeclaration;
       const canFoul = cont0 ? act0!.action === 'foul' : !!E.actionOptions(g, sel).find((o) => o.action === 'foul')?.enabled;
       if (!canFoul) {
         if (!cont0 && g.turn.used.foul) app.toast('The Foul Action has already been used this Turn (p.69).', 'error');
@@ -662,7 +663,7 @@ export function boot(root: HTMLElement): App {
     const opts = E.actionOptions(g, sel);
     const enabled = (a: string) => !!opts.find((o) => o.action === a)?.enabled;
     const act = g.turn.activation;
-    const continuing = !!act && act.playerId === sel.id && !act.over;
+    const continuing = !!act && act.playerId === sel.id && !act.over && !act.awaitingDeclaration;
     const adj = E.board.adjacent(sel.pos, target.pos);
     if (continuing) {
       if (act!.action === 'blitz' && act!.blitzTarget === target.id && enabled('blitz')) {
@@ -785,7 +786,7 @@ export function boot(root: HTMLElement): App {
       }
       if (d.action === 'blitz' && occ && occ.team !== mover.team) {
         const act = g.turn.activation;
-        const continuing = act?.playerId === mover.id;
+        const continuing = act?.playerId === mover.id && !act.awaitingDeclaration;
         if (continuing) {
           if (act?.blitzTarget === occ.id) app.updateDraft({ blockTarget: d.blockTarget === occ.id ? undefined : occ.id });
           else app.toast('A Blitz can only Block its declared target.', 'error');
@@ -797,7 +798,7 @@ export function boot(root: HTMLElement): App {
       if (d.action === 'move' && occ && occ.team !== mover.team) {
         // Destination clicked first, then the opponent: make it a Blitz with that route (if a Blitz can still be declared).
         const act = g.turn.activation;
-        const continuing = !!act && act.playerId === mover.id;
+        const continuing = !!act && act.playerId === mover.id && !act.awaitingDeclaration;
         const canBlitz = !continuing && !!E.actionOptions(g, mover).find((o) => o.action === 'blitz')?.enabled;
         if (canBlitz && occ.stance === 'standing') planBlitzOn(mover, occ, d.path);
         else app.toast(continuing ? 'This player declared a Move Action: a Move cannot include a Block.' : g.turn.used.blitz ? 'The Blitz has already been used this Turn (p.64).' : `${E.label(occ)} cannot be Blitzed now.`, 'error');
@@ -829,7 +830,7 @@ export function boot(root: HTMLElement): App {
     if (!occ && clickToMove(c)) return;
     // V5.5: a click on the selected Prone player plans a Stand Up (a Move Action standing up where they are; standing
     // costs 3 squares of movement, or a 4+ roll with MA 2 or less — shown in the plan before anything is rolled).
-    if (occ && occ.id === app.st.selected && occ.team === g.turn.active && occ.stance === 'prone' && !occ.activated) {
+    if (occ && occ.id === app.st.selected && occ.team === g.turn.active && occ.stance === 'prone' && !occ.activated && !E.canActivateSquig(g, occ)) {
       const mv = E.actionOptions(g, occ).find((o) => o.action === 'move');
       if (mv?.enabled) {
         app.startDraft('move');

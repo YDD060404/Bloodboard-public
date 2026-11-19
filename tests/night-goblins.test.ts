@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { actionOptions, createMatch, jumpOptions, nightGoblins1150, planAction, ROSTER_BY_ID, teamCost, teamSkillPoints, validateState, validateTeamDef } from '../src/engine/index';
+import { actionOptions, canActivateSquig, createMatch, jumpOptions, nightGoblins1150, parseSaveFile, planAction, ROSTER_BY_ID, teamCost, teamSkillPoints, toSaveFile, validateState, validateTeamDef } from '../src/engine/index';
 import type { PlayerActionInput } from '../src/engine/index';
 import { c, p, Pos, runScripted } from './helpers';
 
@@ -67,6 +67,7 @@ test('the Apothecary preset retains the players, staff and skills and leaves 20K
 });
 
 const move: PlayerActionInput = { kind: 'playerAction', playerId: 'Q', action: 'move', path: [{ kind: 'step', to: c(10, 8) }] };
+const activate = { kind: 'activateSquig', playerId: 'Q' } as const;
 
 function scene(pos: 'squigHopper' | 'caveSquig' | 'squigWrangler' = 'squigHopper') {
   const b = new Pos({ a: 'nightGoblins' });
@@ -252,4 +253,67 @@ test('a Squig with Pro can spend it on Rage before the action is declared', () =
   const firstRage = r.events.findIndex((e) => e.data?.kind === 'squigRage');
   const declared = r.events.findIndex((e) => e.type === 'declare');
   assert.ok(firstRage >= 0 && declared > firstRage);
+});
+
+test('separate activation rolls Rage before any declaration and resumes from a save without rolling it twice', () => {
+  const b = scene('caveSquig');
+  p(b.s, 'Q').skills.push({ id: 'pro' });
+  b.add('B', 'orc', 'lineman', c(14, 7), { id: 'Target' });
+  const s = b.start();
+  assert.equal(canActivateSquig(s, p(s, 'Q')), true);
+  const r = runScripted(s, activate, [2, 6, 3], ['pro']);
+  assert.equal(r.status, 'completed');
+  assert.ok(r.state.turn.activation?.awaitingDeclaration);
+  assert.equal(r.state.turn.activation?.proUsed, true);
+  assert.equal(r.state.turn.used.blitz, false);
+  assert.deepEqual(p(r.state, 'Q').pos, c(10, 7));
+  assert.ok(!r.events.some(({ type }) => type === 'declare'));
+  assert.equal(canActivateSquig(r.state, p(r.state, 'Q')), false);
+  assert.equal(runScripted(r.state, activate, []).status, 'illegal');
+  assert.ok(actionOptions(r.state, p(r.state, 'Q')).some(({ action, enabled }) => action === 'blitz' && enabled));
+  const save = parseSaveFile(JSON.stringify(toSaveFile(r.state, 'After Rage')));
+  assert.equal(save.ok, true);
+  if (!save.ok) return;
+  const result = runScripted(save.save.state, { kind: 'playerAction', playerId: 'Q', action: 'blitz', blitzTarget: 'Target',
+    path: [{ kind: 'pogo', to: c(12, 7) }, { kind: 'step', to: c(13, 7) }] }, [3]);
+  assert.equal(result.status, 'completed', result.error);
+  assert.deepEqual(p(result.state, 'Q').pos, c(13, 7));
+  assert.equal(result.state.turn.used.blitz, true);
+  assert.equal(result.state.turn.activation?.awaitingDeclaration, undefined);
+  assert.equal(result.state.turn.activation?.proUsed, true);
+  assert.ok(!result.events.some(({ data }) => data?.kind === 'squigRage'));
+});
+
+test('passing Rage leaves a Prone Cave Squig available to declare its action', () => {
+  const b = scene('caveSquig');
+  p(b.s, 'Q').stance = 'prone';
+  const r = runScripted(b.start(), activate, [3]);
+  assert.equal(r.status, 'completed', r.error);
+  assert.equal(p(r.state, 'Q').stance, 'prone');
+  assert.ok(r.state.turn.activation?.awaitingDeclaration);
+  const moved = runScripted(r.state, move, []);
+  assert.equal(moved.status, 'completed', moved.error);
+  assert.deepEqual(p(moved.state, 'Q').pos, c(10, 8));
+  assert.equal(moved.state.turn.activation?.maUsed, 1);
+});
+
+test('a raging chain declares a regular Block, pushes, and must follow into the vacated square', () => {
+  const b = scene('squigWrangler');
+  b.add('B', 'orc', 'lineman', c(11, 7), { id: 'O', skills: [{ id: 'fend' }] });
+  const initial = b.start();
+  assert.equal(actionOptions(initial, p(initial, 'Q')).some(({ action, enabled }) => action === 'block' && enabled), false);
+  for (const revision of [6, 7]) {
+    const s = { ...initial, options: { ...initial.options, ffbParity: revision } };
+    const r = runScripted(s, activate, [1, 3, 3, 3], (d) => {
+      assert.notEqual(d.type, 'followUp');
+      assert.notEqual(d.type, 'fend');
+      return d.options[0].id;
+    });
+    assert.equal(r.status, 'completed', r.error);
+    assert.equal(r.state.turn.used.blitz, false);
+    assert.equal(r.state.turn.activation, null);
+    assert.deepEqual(p(r.state, 'Q').pos, c(11, 7));
+    assert.equal(p(r.state, 'O').stance, 'standing');
+    assert.deepEqual(r.events.filter(({ type }) => type === 'declare').map(({ data }) => data?.action), ['block']);
+  }
 });

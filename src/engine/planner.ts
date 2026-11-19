@@ -651,7 +651,7 @@ function preflight(state: GameState, base: GameState, input: ActionInput): strin
   const p = findPlayer(base, input.playerId);
   if (!p) return ['Unknown player.'];
   const act = base.turn.activation;
-  if (!(act && act.playerId === p.id)) {
+  if (!(act && act.playerId === p.id && !act.awaitingDeclaration)) {
     const why = declarationReason(base, p, input);
     if (why) return [why];
   }

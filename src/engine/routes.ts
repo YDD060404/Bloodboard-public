@@ -43,7 +43,7 @@ export function movementBudget(s: GameState, playerId: string, pathSoFar: PathSt
   const mover = movingPlayer(p);
   let rushesLeft = Math.max(0, maxRushes(mover) - (act?.rushesUsed ?? 0));
   let standUp: MovementBudget['standUp'] = 'none';
-  if (!act && p.stance === 'prone') {
+  if ((!act || act.awaitingDeclaration) && p.stance === 'prone') {
     if (canUse(mover, 'jumpUp')) standUp = 'free';
     else if (p.ma <= 2) {
       standUp = 'roll4';

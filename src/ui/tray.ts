@@ -8,7 +8,7 @@
 import type { App } from './app';
 import { computerToAct, controlledElsewhere, isComputerTeam, remoteHeld } from './computer';
 import { h, pct } from './dom';
-import { desperateControls, draftSkillControls, endTurnNow, standUpButton } from './panels';
+import { desperateControls, draftSkillControls, endTurnNow, squigRageButton, standUpButton } from './panels';
 import { matchStepBar } from './matchui';
 import { jumpControl } from './pitch';
 import { E, type DecisionRequest, type DiceRecord, type GameEvent, type GameState, type Player } from './engine-global';
@@ -233,18 +233,20 @@ function idleControls(app: App): HTMLElement | null {
   const sel = app.player(app.st.selected);
   const mine = sel && sel.team === g.turn.active && sel.location === 'pitch' ? sel : undefined;
   const acting = !!mine && act?.playerId === mine.id;
-  const opts = mine && (!mine.activated || acting) ? E.actionOptions(g, mine) : [];
+  const rage = mine ? squigRageButton(app, mine, 'tray-roll-squig-rage') : null;
+  const opts = mine && !rage && (!mine.activated || acting) ? E.actionOptions(g, mine) : [];
   const shown = opts.filter((o) => o.enabled);
   return h(
     'div',
     { class: 'trayidle' },
-    mine && shown.length
+    mine && (rage || shown.length)
       ? h(
           'span',
           { class: 'trayactions', id: 'tray-actions' },
           h('span', { class: 'small muted' }, `${E.label(mine)}:`),
+          rage,
           shown.map((o) => h('button', { class: 'btn small', 'data-action': o.action, title: `Plan a ${o.label}`, 'aria-label': `${o.label} with ${E.label(mine)}`, onclick: () => app.startDraft(o.action, o.action === 'special' && o.special ? { special: o.special } : {}) }, o.label)),
-          !acting && !mine.activated ? starRuleButton(app, mine) : null,
+          !rage && ((!acting && !mine.activated) || (acting && act?.awaitingDeclaration)) ? starRuleButton(app, mine) : null,
           !acting && !mine.activated && mine.stance !== 'stunned' ? h('button', { class: 'btn small ghost', 'aria-label': `Forego the activation of ${E.label(mine)}`, title: 'Forego Activation (p.52): the player will not act this Turn.', onclick: () => app.runSimple({ kind: 'forgo', playerId: mine.id }) }, 'Forego') : null,
         )
       : h('span', { class: 'small muted' }, act && actor ? `${E.label(actor)} is still acting.` : 'Select a player on the pitch to plan an action.'),

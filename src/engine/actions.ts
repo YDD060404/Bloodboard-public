@@ -18,7 +18,7 @@ import { activationTraits, declareActivation, endActivation, endTurn, finishDriv
 import { foulTakenReason, spendStar, starReady } from './stars';
 import { bilerotAfterBlock, chooseStarPlayer, startRuleReason, startRuleTargets, useStartRule } from './starActions';
 import { castWizard } from './wizard';
-import { bloodlustSettled, squigRage } from './traits';
+import { bloodlustSettled, needsSquigRageRoll, squigRage } from './traits';
 import { DESPERATE, DESPERATE_NUMBER, DESPERATE_RULE, desperateLeft, razzlePairReason, spendDesperate } from './desperate';
 import { sendOff } from './foul';
 import type { ActionInput, ActionType, Coord, GameState, Player, PlayerActionInput, SpecialId } from './types';
@@ -57,12 +57,17 @@ export function activationBlockReason(s: GameState, p: Player): string | null {
   return null;
 }
 
+/** Can the coach start this activation with a separate Rage roll? */
+export function canActivateSquig(s: GameState, p: Player): boolean {
+  return !p.activated && needsSquigRageRoll(s, p) && actionOptions(s, p).some((option) => option.enabled);
+}
+
 /** Which Actions can this player declare right now? */
 export function actionOptions(s: GameState, p: Player): ActionAvailability[] {
   usePitch(s);
   const base = activationBlockReason(s, p);
   const act = s.turn.activation;
-  const continuing = !!act && act.playerId === p.id && !act.over;
+  const continuing = !!act && act.playerId === p.id && !act.over && !act.awaitingDeclaration;
   const res: ActionAvailability[] = [];
   // Ball & Chain (p.124): the only Action such a player can declare is the Ball & Chain Special Action.
   const bnc = hasSkill(p, 'ballAndChain') && !gated('ballAndChain');
@@ -177,7 +182,7 @@ export function runInput(ctx: Ctx, input: ActionInput, opts: RunOptions): void {
       return;
     }
     const act0 = s.turn.activation;
-    if (act0 && input.kind === 'playerAction') {
+    if (act0 && !act0.awaitingDeclaration && (input.kind === 'playerAction' || input.kind === 'activateSquig')) {
       const p = findPlayer(s, act0.playerId);
       const done = act0.over || !p || p.location !== 'pitch' || p.stance !== 'standing' || (act0.action === 'move' && p && act0.maUsed >= p.ma && act0.rushesUsed >= maxRushes(p)) || (!!p && bloodlustSettled(s, p, act0));
       if (done) endActivation(ctx);
@@ -197,7 +202,7 @@ export function runInput(ctx: Ctx, input: ActionInput, opts: RunOptions): void {
   }
   // Auto-end activations that cannot continue (a Razzle-Dazzle player may still declare the second Action).
   const act = s.turn.activation;
-  if (act && input.kind === 'playerAction') {
+  if (act && !act.awaitingDeclaration && (input.kind === 'playerAction' || input.kind === 'activateSquig')) {
     const p = findPlayer(s, act.playerId);
     const razzleOpen = !!act.razzle && !act.razzle.second;
     const done =
@@ -256,10 +261,16 @@ function resolveInput(ctx: Ctx, input: ActionInput): void {
     case 'playerAction':
       resolvePlayerAction(ctx, input);
       return;
+    case 'activateSquig': {
+      const p = getPlayer(s, input.playerId);
+      if (!canActivateSquig(s, p)) throw new IllegalAction('This player cannot start an activation with a Squig Rage roll now.');
+      resolvePlayerAction(ctx, { kind: 'playerAction', playerId: p.id, action: 'move', path: [] }, true);
+      return;
+    }
   }
 }
 
-function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
+function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput, rollBeforeChoosing = false): void {
   const s = ctx.s;
   const p = getPlayer(s, input.playerId);
   let act = s.turn.activation;
@@ -268,6 +279,7 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
   let initialTarget = input.blockTarget ? findPlayer(s, input.blockTarget) : undefined;
   let targetWasStanding = !!initialTarget && initialTarget.team !== p.team && initialTarget.location === 'pitch' && initialTarget.stance === 'standing';
   let activationChangedTarget = false;
+  let rageBlock = false;
   if (act && act.playerId !== p.id) {
     endActivation(ctx);
     if (ctx.turnover || ctx.touchdown) throw new ActionStop('turnover');
@@ -282,15 +294,18 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
     if (reason) throw new IllegalAction(reason);
   }
   // Razzle-Dazzle: the second Action of the activation.
-  if (act && act.action !== input.action && act.razzle && !act.razzle.second) {
+  const choosing = !act || !!act.awaitingDeclaration;
+  if (!choosing && act && act.action !== input.action && act.razzle && !act.razzle.second) {
     const r2 = razzleSecondReason(s, p, act, input.action);
     if (r2) throw new IllegalAction(r2);
     beginRazzleSecond(ctx, p, act, input);
   }
-  if (act && act.action !== input.action) throw new IllegalAction(`This player already declared a ${act.action} Action.`);
-  if (!act) {
-    const declWhy = declarationReason(s, p, input);
-    if (declWhy) throw new IllegalAction(declWhy);
+  if (!choosing && act && act.action !== input.action) throw new IllegalAction(`This player already declared a ${act.action} Action.`);
+  if (!act || act.awaitingDeclaration) {
+    if (!rollBeforeChoosing) {
+      const declWhy = declarationReason(s, p, input);
+      if (declWhy) throw new IllegalAction(declWhy);
+    }
     if (input.action === 'blitz') {
       if (!input.blitzTarget) throw new IllegalAction('A Blitz must declare its target (p.64).');
       const t = findPlayer(s, input.blitzTarget);
@@ -301,9 +316,19 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
       if (sr) throw new IllegalAction(sr);
       if (input.starTarget && !startRuleTargets(s, p).some((q) => q.id === input.starTarget)) throw new IllegalAction('The chosen player cannot be the target of this Star Player rule now.');
     } else if (input.starTarget) throw new IllegalAction('A Star Player rule target needs starRule.');
-    const started = startActivation(ctx, p, input.action, input.blitzTarget, input.special ?? (input.vomitTarget ? 'projectileVomit' : undefined));
+    const special = input.special ?? (input.vomitTarget ? 'projectileVomit' : undefined);
+    const ready = act?.awaitingDeclaration;
+    const started = act && ready
+      ? { act, wasDistracted: ready.wasDistracted }
+      : startActivation(ctx, p, input.action, input.blitzTarget, special);
     act = started.act;
-    const rage = squigRage(ctx, p, () => {
+    delete act.awaitingDeclaration;
+    act.action = input.action;
+    act.blitzTarget = input.blitzTarget;
+    if (input.action === 'special' && special) act.special = special;
+    const ph = s.match?.pendingPhase;
+    if (rollBeforeChoosing && ph?.type === 'charge') ph.activated.push(p.id);
+    const rage = ready ? null : squigRage(ctx, p, () => {
       if (!p.pos || chargeReason(s, p, 'block') || (p.stance === 'prone' && !canUse(p, 'jumpUp'))) return [];
       // Jump Up can make a Prone player eligible before the Block.
       const standing = p.stance === 'standing' ? p : { ...p, stance: 'standing' as const };
@@ -314,6 +339,7 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
       throw new ActionStop('squig rage');
     }
     if (rage) {
+      rageBlock = true;
       input = { kind: 'playerAction', playerId: p.id, action: 'block', path: [], blockTarget: rage.id };
       initialTarget = rage;
       targetWasStanding = true;
@@ -321,6 +347,9 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
       delete act.special;
       delete act.blitzTarget;
       dm = undefined;
+    } else if (rollBeforeChoosing) {
+      act.awaitingDeclaration = { wasDistracted: started.wasDistracted };
+      return;
     }
     declareActivation(ctx, p, act, started.wasDistracted, input.special ?? (input.vomitTarget ? 'projectileVomit' : undefined));
     if (dm === 'razzleDazzle') {
@@ -465,7 +494,9 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
         a.over = true;
         break;
       }
-      performBlock(ctx, p, def, { isBlitz: false, declaredBlock: true }, a);
+      // The explicit Rage command is new. Keep the old follow-up for legacy combined commands in older replays.
+      const rageChain = rageBlock && hasSkill(p, 'ballAndChain') && (rollBeforeChoosing || ffbParity(s, 7));
+      performBlock(ctx, p, def, { isBlitz: false, declaredBlock: true, rageChain }, a);
       // Scyla Anfingrimm's Fury of the Blood God (p.208): a second Block Action after the first is resolved.
       if (a.starFlags?.includes('twoBlocks') && p.location === 'pitch' && p.stance === 'standing' && !ctx.turnover) {
         const next = pitchPlayers(s, other(p.team)).filter((q) => q.stance === 'standing' && !!q.pos && !!p.pos && adjacent(q.pos, p.pos));

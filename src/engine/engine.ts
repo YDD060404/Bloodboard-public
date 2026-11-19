@@ -10,6 +10,10 @@ import type { ActionInput, DecisionChoice, DecisionRecord, ExecutionResult, Game
 
 export function describeInput(s: GameState, input: ActionInput): string {
   if (inputShapeReason(input)) return 'Malformed input';
+  if (input.kind === 'activateSquig') {
+    const p = findPlayer(s, input.playerId);
+    return `${p ? label(p) : input.playerId} — Squig Rage`;
+  }
   if (input.kind === 'endTurn') return `${s.teams[s.turn.active].name}: End Turn`;
   if (input.kind === 'endActivation') {
     const p = findPlayer(s, s.turn.activation?.playerId);

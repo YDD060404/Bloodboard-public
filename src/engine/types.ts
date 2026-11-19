@@ -168,6 +168,8 @@ export type SpecialId = 'projectileVomit' | 'stab' | 'chainsaw' | 'breatheFire' 
 export type Facing = 'x-' | 'x+' | 'y-' | 'y+';
 
 export interface Activation {
+  /** Squig Rage has resolved and the coach can now declare an Action. */
+  awaitingDeclaration?: { wasDistracted: boolean };
   playerId: string;
   action: ActionType;
   blitzTarget?: string;
@@ -638,6 +640,7 @@ export interface PlayerActionInput {
 
 export type ActionInput =
   | PlayerActionInput
+  | { kind: 'activateSquig'; playerId: string }
   | { kind: 'endActivation' }
   | { kind: 'forgo'; playerId: string }
   | { kind: 'endTurn' }

@@ -568,6 +568,8 @@ export class App {
     this.dismissStaleError();
     const pid = this.st.selected;
     if (!pid) return;
+    const p = this.player(pid);
+    if (p && E.canActivateSquig(this.game, p)) return this.toast('Roll Squig Rage before choosing an action.', 'error');
     const act = this.st.game.turn.activation;
     const draft: Draft = { playerId: pid, action, path: [], clickMode: 'path', ...extra };
     if (act && act.playerId === pid && act.blitzTarget) draft.blitzTarget = act.blitzTarget;
@@ -633,7 +635,7 @@ export class App {
     if (!d) return null;
     const input: PlayerActionInput = { kind: 'playerAction', playerId: d.playerId, action: d.action, path: d.path.map((x) => ({ to: { ...x.to }, kind: x.kind })) };
     const act = this.st.game.turn.activation;
-    const continuing = !!act && act.playerId === d.playerId;
+    const continuing = !!act && act.playerId === d.playerId && !act.awaitingDeclaration;
     // Sevens Razzle-Dazzle: a second, different Action of the same activation is declared like a new one.
     const second = continuing && !!act?.razzle && !act.razzle.second && act.action !== d.action;
     if (d.starRule && !continuing) input.starRule = true;
@@ -747,6 +749,10 @@ export class App {
   }
 
   runSimple(input: ActionInput, by: 'human' | 'computer' = 'human') {
+    if (by === 'human' && input.kind === 'playerAction') {
+      const p = this.player(input.playerId);
+      if (p && E.canActivateSquig(this.game, p)) return this.toast('Roll Squig Rage before choosing an action.', 'error');
+    }
     if (this.lan?.active) { lanSend(this, { kind: 'action', input }); return; }
     const before = this.st.game;
     const res = E.execute(before, input);
