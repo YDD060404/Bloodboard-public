@@ -31,7 +31,9 @@ export type SkillCat = 'A' | 'D' | 'G' | 'M' | 'P' | 'S';
 export interface Roster {
   id: string;
   name: string;
-  page: number;
+  page?: number;
+  /** Preview roster transcribed from a user-supplied reference. */
+  preview?: boolean;
   rerollCost: number;
   apothecary: boolean;
   color: string;
@@ -687,6 +689,25 @@ export const ROSTERS: Roster[] = [
       { id: 'catcher', name: 'Wood Elf Catcher', qty: '0-2', keywords: ['Catcher', 'Elf'], ma: 8, st: 2, ag: 2, pa: 3, av: 8, skills: sk('catch', 'dodge', 'sprint'), cost: 90000, primary: ['A', 'G'], secondary: ['P', 'S'] },
       { id: 'wardancer', name: 'Wardancer', qty: '0-2', keywords: ['Blitzer', 'Elf'], ma: 8, st: 3, ag: 2, pa: 3, av: 8, skills: sk('block', 'dodge', 'leap'), cost: 130000, primary: ['A', 'G'], secondary: ['P', 'S'] },
       { id: 'treeman', name: 'Loren Forest Treeman', qty: '0-1', keywords: ['Big Guy', 'Treeman'], ma: 2, st: 6, ag: 5, pa: 5, av: 11, skills: sk(['loner', 4], 'mightyBlow', 'standFirm', 'strongArm', 'takeRoot', 'thickSkull', 'throwTeamMate'), cost: 120000, primary: ['S'], secondary: ['A', 'G', 'P'] },
+    ],
+  },
+  {
+    id: 'nightGoblins',
+    name: 'Night Goblins',
+    preview: true,
+    rerollCost: 70000,
+    apothecary: true,
+    leagues: ['Underworld Challenge'],
+    specialRules: ['Bribery and Corruption'],
+    color: '#253a2f',
+    accent: '#ded6b2',
+    positions: [
+      { id: 'lineman', name: 'Night Goblin Lineman', qty: '0-16', keywords: ['Goblin', 'Lineman'], ma: 6, st: 2, ag: 3, pa: 4, av: 8, skills: sk('dodge', 'rightStuff', 'shadowing', 'stunty', 'taunt'), cost: 45000, primary: ['A', 'D'], secondary: ['G', 'P', 'S'] },
+      { id: 'squigHerder', name: 'Squig Herder', qty: '0-2', keywords: ['Goblin', 'Special'], ma: 6, st: 2, ag: 3, pa: 5, av: 8, skills: sk('dodge', 'disturbingPresence', 'fend', 'squigRestraint', 'stunty'), cost: 55000, primary: ['A', 'D'], secondary: ['G', 'P', 'S'] },
+      { id: 'squigHopper', name: 'Squig Hopper', qty: '0-2', keywords: ['Goblin', 'Special', 'Squig'], ma: 7, st: 3, ag: 3, pa: 4, av: 8, skills: sk('dodge', 'jumpUp', 'monstrousMouth', 'pogo', 'squigRage'), cost: 80000, primary: ['A', 'D'], secondary: ['G', 'P', 'S'] },
+      { id: 'squigWrangler', name: 'Squig Wrangler', qty: '0-2', keywords: ['Goblin', 'Special', 'Squig'], ma: 3, st: 7, ag: 3, pa: null, av: 8, skills: sk('ballAndChain', 'noBall', 'squigRage', 'stunty'), cost: 70000, primary: ['D', 'S'], secondary: ['A', 'G'] },
+      { id: 'caveSquig', name: 'Cave Squig', qty: '0-2', keywords: ['Special', 'Squig'], ma: 6, st: 4, ag: 3, pa: null, av: 9, skills: sk('frenzy', 'jumpUp', 'monstrousMouth', 'noBall', 'pogo', 'squigRage'), cost: 85000, primary: [], secondary: ['A', 'D', 'G', 'S'] },
+      { id: 'trainedTroll', name: 'Trained Troll', qty: '0-1', keywords: ['Big Guy', 'Troll'], ma: 4, st: 5, ag: 5, pa: 5, av: 10, skills: sk('alwaysHungry', 'mightyBlow', 'projectileVomit', 'reallyStupid', 'regeneration', 'throwTeamMate'), cost: 115000, primary: ['S'], secondary: ['A', 'G', 'P'] },
     ],
   },
 ];

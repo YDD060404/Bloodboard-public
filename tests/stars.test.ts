@@ -300,10 +300,10 @@ test("Withergrasp Doubledrool's Watch Out! (p.210): the first Block against him 
   star(P, 'B', 'withergrasp', c(11, 7), 'WD');
   const s = P.start();
   // Foul Appearance 2 (passes); one die: Stumble → Push Back thanks to Watch Out!
-  const { r } = play(s, blockIn('H', 'WD'), [2, 5]);
+  const { r } = play(s, blockIn('H', 'WD'), [2, 5], { skill: 'yes' });
   assert.ok(['completed', 'turnover', 'touchdown'].includes(r.status), r.error ?? r.status);
   assert.match(texts(r), /Watch Out!: the first Block against .* he counts as having Dodge/);
-  assert.match(texts(r), /target has Dodge → Push Back/);
+  assert.match(texts(r), /used Dodge → Push Back/);
   assert.ok(!p(r.state, 'WD').skills.some((k) => k.id === 'dodge'), 'only for that Block');
   // The second Block that Drive: Stumble is a POW.
   const s2 = structuredClone(r.state);

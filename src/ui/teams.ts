@@ -222,10 +222,21 @@ export function renderTeams(app: App): HTMLElement {
       ),
     ),
     h('div', { class: 'section-label' }, 'New team'),
+    kind === 'tournament' && format === 'standard' ? h('div', { class: 'btnrow' },
+      [false, true].map((withApothecary) => h('button', {
+        id: withApothecary ? 'night-goblins-1130' : 'night-goblins-1150',
+        class: 'btn small',
+        onclick: () => guardLeave(app, () => {
+          const nt = E.nightGoblins1150(newId(kind), withApothecary);
+          app.set({ teamEdit: nt, teamDirty: true, teamSel: null });
+          void saveTeam(app, nt).then(() => app.emit());
+        }),
+      }, withApothecary ? 'Add Night Goblins · 1130K Apothecary' : 'Add Night Goblins · 1150K (preview)')),
+    ) : null,
     h(
       'div',
       { class: 'btnrow' },
-      h('select', { onchange: (e: Event) => (rosterPick = (e.target as HTMLSelectElement).value) }, rostersByName().map((r) => h('option', { value: r.id }, `${r.name} (p.${r.page})`))),
+      h('select', { onchange: (e: Event) => (rosterPick = (e.target as HTMLSelectElement).value) }, rostersByName().map((r) => h('option', { value: r.id }, r.preview ? `${r.name} (preview)` : `${r.name} (p.${r.page})`))),
       h(
         'button',
         {

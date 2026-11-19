@@ -477,6 +477,18 @@ export function matchModeLabel(g: GameState): string {
   return `${E.isSevens(g) ? 'Sevens ' : ''}${mode} match`;
 }
 
+function nextDriveLabel(g: GameState): string {
+  const m = g.match!;
+  const scored = g.phase === 'touchdown' ? g.touchdown?.team : null;
+  if (scored && g.teams[E.other(scored)].turn < E.rulesFor(g).turnsPerHalf) return 'End the Drive';
+  if (m.half === 1) return 'End the Drive';
+  if (g.teams.A.score === g.teams.B.score) {
+    if (m.half === 3) return 'Penalty shoot-out';
+    if (m.options.overtime) return 'Start extra time';
+  }
+  return 'Final whistle';
+}
+
 export function renderMatchPanel(app: App): HTMLElement | null {
   const g = app.game;
   const m = g.match;
@@ -486,7 +498,7 @@ export function renderMatchPanel(app: App): HTMLElement | null {
     'div',
     { class: 'row-between' },
     h('span', { class: 'pill', id: 'match-mode' }, `${matchModeLabel(g)}${m.options.rules === 'introductory' ? ' · introductory rules' : ''}${m.options.coaches?.A && m.options.coaches?.B ? ' · computer v computer' : m.options.computer ? ' · vs computer' : ''}`),
-    h('span', { class: 'small muted' }, `Half ${m.half} · Drive ${m.drive || '–'}`),
+    h('span', { class: 'small muted' }, `${m.half === 3 ? 'Extra time' : `Half ${m.half}`} · Drive ${m.drive || '–'}`),
   );
   const card = h('div', { class: 'card matchcard' }, head);
   // Leagues and team special rules (pp.152-155), e.g. "Norse: Chaos Clash · Favoured of Khorne".
@@ -635,21 +647,22 @@ export function renderMatchPanel(app: App): HTMLElement | null {
     case 'touchdown':
     case 'halfOver': {
       const td = g.touchdown;
-      card.appendChild(h('h3', null, g.phase === 'touchdown' && td ? `Touchdown for ${name(td.team)}!` : m.half === 1 ? 'End of the first half' : 'End of the second half'));
+      card.appendChild(h('h3', null, g.phase === 'touchdown' && td ? `Touchdown for ${name(td.team)}!` : m.half === 3 ? 'End of extra time' : m.half === 1 ? 'End of the first half' : 'End of the second half'));
       card.appendChild(h('p', null, `Score: ${name('A')} ${g.teams.A.score} – ${g.teams.B.score} ${name('B')}.`));
       card.appendChild(
         h('p', { class: 'small' }, 'End of Drive: Secret Weapons are Sent-off, end-of-Drive effects (Weather first), Knocked-out players try to recover on 4+, then the next Drive — or half-time / full time. ', ruleTag(E.MATCH_RULES.endOfDrive), ruleTag(E.MATCH_RULES.restart)),
       );
-      card.appendChild(h('button', { class: 'btn primary', id: 'next-drive', onclick: () => app.runSimple({ kind: 'nextDrive' }) }, m.half === 2 && g.phase === 'halfOver' ? 'Final whistle' : 'End the Drive'));
+      card.appendChild(h('button', { class: 'btn primary', id: 'next-drive', onclick: () => app.runSimple({ kind: 'nextDrive' }) }, nextDriveLabel(g)));
       break;
     }
     case 'fullTime': {
       const r = m.result;
       card.appendChild(h('h3', null, 'Full time'));
       card.appendChild(h('p', { class: 'big' }, `${name('A')} ${g.teams.A.score} – ${g.teams.B.score} ${name('B')}`));
-      card.appendChild(h('p', null, r?.winner ? `${name(r.winner)} win.` : 'A draw.'));
+      const summary = r?.penalties ? ` on penalties (${r.penalties.A} – ${r.penalties.B})` : m.half === 3 ? ' after extra time' : '';
+      card.appendChild(h('p', null, r?.winner ? `${name(r.winner)} win${summary}.` : 'A draw.'));
       if (m.kind === 'league') card.appendChild(renderPostGame(app));
-      card.appendChild(h('p', { class: 'small muted' }, m.kind === 'league' ? 'Winnings, Dedicated Fans, lasting injuries, hiring, Extra Time and Penalties are not part of this app.' : E.isSevens(g) ? 'Blood Bowl Sevens Exhibition match: Sevens League advancement (a random skill per game), Extra Time and Penalties are not part of this app.' : 'The post-game sequence (winnings, advancement), Extra Time and Penalties are not part of this app; Tournament / Exhibition teams do not earn Star Player Points.'));
+      if (m.kind !== 'league') card.appendChild(h('p', { class: 'small muted' }, 'Tournament and Exhibition teams do not earn Star Player Points.'));
       card.appendChild(h('div', { class: 'btnrow' }, h('button', { class: 'btn', id: 'fulltime-new', onclick: () => app.set({ screen: 'newMatch', quickEdit: undefined, setupMode: m.kind === 'league' ? 'league' : m.allStar ? 'allstar' : m.options.play ?? 'exhibition', teamKind: m.kind === 'league' ? 'league' : m.options.play ?? 'exhibition', teamFormat: E.isSevens(g) ? 'sevens' : 'standard' }) }, 'New match'), h('button', { class: 'btn ghost', onclick: () => app.set({ screen: 'home' }) }, 'Home')));
       break;
     }
@@ -726,7 +739,7 @@ export function matchStepBar(app: App): HTMLElement | null {
       return null;
     case 'touchdown':
     case 'halfOver':
-      return bar(g.phase === 'touchdown' ? 'Touchdown! End of the Drive.' : `End of the ${m.half === 1 ? 'first' : 'second'} half.`, btn(m.half === 2 && g.phase === 'halfOver' ? 'Final whistle' : 'End the Drive', 'tray-next-drive', () => app.runSimple({ kind: 'nextDrive' }), { primary: true }));
+      return bar(g.phase === 'touchdown' ? 'Touchdown! End of the Drive.' : m.half === 3 ? 'End of extra time.' : `End of the ${m.half === 1 ? 'first' : 'second'} half.`, btn(nextDriveLabel(g), 'tray-next-drive', () => app.runSimple({ kind: 'nextDrive' }), { primary: true }));
     default:
       return null;
   }

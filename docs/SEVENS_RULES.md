@@ -116,4 +116,8 @@ Desperate Measure's effect, whole Sevens matches with them) and `scripts/ui-flow
 
 - Sevens League play (random-skill advancement, Journeymen, re-draft, drafted-player retention) — Sevens
   teams play Tournament or Exhibition matches; there is no post-game advancement for them.
-- Concede Without Penalty, Extra Time.
+- Concede Without Penalty.
+
+For a fixture that requires a winner, extra time applies the rulebook p.83 as a normal
+Sevens half (six Turns per side, Spike! 22 pp.7, 10). If still tied, five resolved penalty
+roll-offs decide the winner.

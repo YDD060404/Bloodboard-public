@@ -5,7 +5,7 @@ import { CAPTAIN_RULE, captainOnPitch, lonerValue, modSum, recordTestStep, rollT
 import { R } from './rules';
 import { gated } from './skills';
 import { awardSpp } from './spp';
-import { ballHolder, canUse, faq2026, findPlayer, hasSkill, hasTackleZone, label, leaderOnPitch, markersOf, other, pitchPlayers, playerAt } from './state';
+import { ballHolder, canUse, faq2026, ffbParity, findPlayer, hasSkill, hasTackleZone, label, leaderOnPitch, markersOf, other, pitchPlayers, playerAt } from './state';
 import { bloodlustMayScore } from './traits';
 import type { Coord, GameState, Player, TeamId } from './types';
 import { rulesFor } from './variant';
@@ -63,10 +63,12 @@ export function catchMods(ctx: Ctx | { s: GameState }, p: Player, kind: ArrivalK
   if (kind === 'bounce') mods.push({ label: 'bouncing ball', value: -1 });
   if (kind === 'throwIn') mods.push({ label: 'thrown-in ball', value: -1 });
   const m = markersOf(ctx.s, p.pos as Coord, p.team).length;
-  if (m && !canUse(p, 'nervesOfSteel')) mods.push({ label: `Marked x${m}`, value: -m });
+  const nerves = canUse(p, 'nervesOfSteel');
+  if (m && (!nerves || ffbParity(ctx.s, 5))) mods.push({ label: `Marked x${m}`, value: -m });
+  if (m && nerves && ffbParity(ctx.s, 5)) mods.push({ label: 'Nerves of Steel', value: m, optionalSkill: 'nervesOfSteel' });
   if (ctx.s.weather === 'pouringRain') mods.push({ label: 'Pouring Rain', value: -1 });
-  if (canUse(p, 'extraArms')) mods.push({ label: 'Extra Arms', value: 1 });
-  if (kind === 'passTarget' && canUse(p, 'divingCatch')) mods.push({ label: 'Diving Catch (target square)', value: 1 });
+  if (canUse(p, 'extraArms')) mods.push({ label: 'Extra Arms', value: 1, optionalSkill: 'extraArms' });
+  if (kind === 'passTarget' && canUse(p, 'divingCatch')) mods.push({ label: 'Diving Catch (target square)', value: 1, optionalSkill: 'divingCatch' });
   // Barik Farblast's Blast It! (p.195): a team-mate catching his Hail Mary Pass gets +1.
   if ((kind === 'barikA' && p.team === 'A') || (kind === 'barikB' && p.team === 'B')) mods.push({ label: 'Blast It! (Barik Farblast)', value: 1 });
   mods.push(...disturbingPresenceMods(ctx, p));
@@ -75,22 +77,24 @@ export function catchMods(ctx: Ctx | { s: GameState }, p: Player, kind: ArrivalK
 
 /**
  * Diving Catch (p.127): Standing players with the Skill whose Tackle Zone
- * covers an empty square where a pass, throw-in or kick-off lands may try to
- * Catch it (without moving). Interpretation (docs/RULES_COVERAGE.md): one
- * attempt, the active team's coach choosing first; a failed attempt bounces
- * the ball from the square it landed in.
+ * covers the landing square may try to Catch the ball without moving.
+ * The active team's coach chooses first (the receiving team at kick-off).
  */
 export function divingCatchers(s: GameState, sq: Coord, team?: TeamId): Player[] {
   if (gated('divingCatch')) return [];
   return pitchPlayers(s, team).filter((q) => canUse(q, 'divingCatch') && !hasSkill(q, 'noBall') && dist(q.pos as Coord, sq) === 1);
 }
 
-function divingCatch(ctx: Ctx, sq: Coord, kind: ArrivalKind, first?: TeamId): 'caught' | 'failed' | 'none' {
+function canDiveAt(s: GameState, kind: ArrivalKind, occupant: Player | undefined): boolean {
+  return DIVING_CATCH_KINDS.includes(kind) && (!occupant || ffbParity(s, 4));
+}
+
+function divingCatch(ctx: Ctx, sq: Coord, kind: ArrivalKind, first?: TeamId, allowed?: (square: Coord) => boolean): { caught: boolean; from: Coord } | undefined {
   const s = ctx.s;
   const lead = first ?? s.turn.active;
   const order: TeamId[] = [lead, other(lead)];
   for (const t of order) {
-    const cands = divingCatchers(s, sq, t);
+    const cands = divingCatchers(s, sq, t).filter((q) => !allowed || allowed(q.pos as Coord));
     if (!cands.length) continue;
     const pick = ctx.ask({
       type: 'divingCatch',
@@ -102,9 +106,10 @@ function divingCatch(ctx: Ctx, sq: Coord, kind: ArrivalKind, first?: TeamId): 'c
     if (pick === 'none') continue;
     const q = cands.find((c) => c.id === pick) as Player;
     ctx.emit('ball', `${label(q)} dives for the ball landing in ${fmt(sq)}!`, { page: 127, title: 'Diving Catch' }, { playerId: q.id });
-    return catchAttempt(ctx, q, kind === 'passTarget' ? 'pass' : kind) ? 'caught' : 'failed';
+    const from = ffbParity(s, 4) ? (q.pos as Coord) : sq;
+    return { caught: catchAttempt(ctx, q, kind === 'passTarget' ? 'pass' : kind), from };
   }
-  return 'none';
+  return undefined;
 }
 
 export function checkTouchdown(ctx: Ctx, stopNow: boolean): boolean {
@@ -143,7 +148,7 @@ export function checkTouchdown(ctx: Ctx, stopNow: boolean): boolean {
 
 export type ChainStart = { t: 'bounce'; from: Coord } | { t: 'arrive'; sq: Coord; kind: ArrivalKind } | { t: 'throwIn'; last: Coord; off: Coord };
 
-/** The ball arrives in a square. Returns true when it was caught there at once (execution only; used for Completions, p.96). */
+/** The ball arrives in a square. Returns true when it was caught before bouncing (execution only; used for Completions, p.96). */
 export function ballArrives(ctx: Ctx, sq: Coord, kind: ArrivalKind): boolean {
   if (ctx.mode === 'plan') {
     planChain(ctx, { t: 'arrive', sq, kind });
@@ -165,19 +170,18 @@ export function throwIn(ctx: Ctx, last: Coord, off: Coord): void {
 function execArrive(ctx: Ctx, sq: Coord, kind: ArrivalKind, depth: number): boolean {
   if (depth > 400) throw new Error('Ball resolution did not terminate');
   const p = playerAt(ctx.s, sq);
+  if (canDiveAt(ctx.s, kind, p)) {
+    const dive = divingCatch(ctx, sq, kind);
+    if (dive) {
+      if (!dive.caught) execBounce(ctx, dive.from, depth + 1);
+      return dive.caught && ffbParity(ctx.s, 4);
+    }
+  }
   if (!p) {
     if (kind === 'bounce') {
       ctx.s.ball = { kind: 'ground', pos: sq };
       ctx.emit('ball', `The ball comes to rest in ${fmt(sq)}.`, R.scatter, { to: sq });
       return false;
-    }
-    if (DIVING_CATCH_KINDS.includes(kind)) {
-      const dc = divingCatch(ctx, sq, kind);
-      if (dc === 'caught') return false;
-      if (dc === 'failed') {
-        execBounce(ctx, sq, depth + 1);
-        return false;
-      }
     }
     ctx.emit('ball', `The ball lands in the empty square ${fmt(sq)} and bounces.`, kind === 'throwIn' ? R.throwIn : R.resolvePass);
     execBounce(ctx, sq, depth + 1);
@@ -189,9 +193,9 @@ function execArrive(ctx: Ctx, sq: Coord, kind: ArrivalKind, depth: number): bool
   return false;
 }
 
-/** Kick-off landing in an empty square (p.49): Diving Catch first (p.127), the receiving team's coach choosing first. */
-export function kickDivingCatch(ctx: Ctx, sq: Coord, receiving: TeamId): 'caught' | 'failed' | 'none' {
-  return divingCatch(ctx, sq, 'kick', receiving);
+/** Kick-off landing (p.49): Diving Catch first (p.127), the receiving team's coach choosing first. */
+export function kickDivingCatch(ctx: Ctx, sq: Coord, receiving: TeamId, inReceivingArea: (square: Coord) => boolean): ReturnType<typeof divingCatch> {
+  return divingCatch(ctx, sq, 'kick', receiving, ffbParity(ctx.s, 4) ? inReceivingArea : undefined);
 }
 
 /** A player must try to Catch the ball (p.72). Returns true if caught. */
@@ -387,6 +391,7 @@ function boardKey(s: GameState): string {
     act?.playerId ?? '',
     s.variant ?? '',
     s.rulesEdition ?? 'legacy',
+    ffbParity(s, 4),
     s.match?.half ?? s.turn.half,
     s.match?.drive ?? 0,
     s.teams.A.turn,
@@ -541,11 +546,12 @@ export function solveBallChain(s: GameState, start: ChainStart, policy: { useSki
     if (st.t === 'arrive') {
       const sq = { x: st.x, y: st.y };
       const pl = playerAt(s, sq);
-      if (!pl) {
-        // Previews assume Diving Catch is always tried when possible, the active team's player first (p.127).
-        const dc = DIVING_CATCH_KINDS.includes(st.kind) ? divingCatchers(s, sq, s.turn.active)[0] ?? divingCatchers(s, sq, other(s.turn.active))[0] : undefined;
+      const dc = plannedDiver(s, sq, st.kind, pl);
+      if (dc) {
+        const from = ffbParity(s, 4) ? (dc.pos as Coord) : sq;
+        out = catchTransitions(dc, st.kind === 'passTarget' ? 'pass' : st.kind, st, from.x, from.y);
+      } else if (!pl) {
         if (st.kind === 'bounce') out.push({ p: 1, absorb: { rest: sq, rr: st.rr } });
-        else if (dc) out = catchTransitions(dc, st.kind === 'passTarget' ? 'pass' : st.kind, st, st.x, st.y);
         else out.push({ p: 1, next: { t: 'bounce', x: st.x, y: st.y, rr: st.rr } });
       } else out = catchTransitions(pl, st.kind, st, st.x, st.y);
     } else if (st.t === 'bounce') {
@@ -766,18 +772,29 @@ export function solveBallChain(s: GameState, start: ChainStart, policy: { useSki
  */
 const choiceLists = new WeakMap<ChainResult, Array<{ key: string; p: number; value: ChainOutcome }>>();
 
+/** Previews assume the first eligible coach accepts the dive. */
+function plannedDiver(s: GameState, sq: Coord, kind: ArrivalKind, occupant: Player | undefined): Player | undefined {
+  if (canDiveAt(s, kind, occupant)) {
+    return divingCatchers(s, sq, s.turn.active)[0] ?? divingCatchers(s, sq, other(s.turn.active))[0];
+  }
+  return undefined;
+}
+
 function planChain(ctx: Ctx, start: ChainStart): void {
   const s = ctx.s;
   // Show the first catch of a pass / throw-in as a step in the plan.
   if (start.t === 'arrive' && start.kind !== 'bounce') {
-    const p = playerAt(s, start.sq);
+    const occupant = playerAt(s, start.sq);
+    const diver = ffbParity(s, 4) ? plannedDiver(s, start.sq, start.kind, occupant) : undefined;
+    const p = diver ?? occupant;
+    const kind = diver && start.kind === 'passTarget' ? 'pass' : start.kind;
     if (p && hasTackleZone(p)) {
       recordTestStep(ctx, {
         kind: 'catch',
         player: p,
         label: `${label(p)} catches the ${start.kind === 'throwIn' ? 'thrown-in ball' : start.kind === 'handoff' ? 'hand-off' : start.kind === 'kick' ? 'kick-off' : 'pass'} in ${fmt(p.pos)}`,
-        target: catchTarget(p, start.kind),
-        mods: catchMods(ctx, p, start.kind),
+        target: catchTarget(p, kind),
+        mods: catchMods(ctx, p, kind),
         rule: R.catch,
         skillReroll: { id: 'catch', name: 'Catch', available: canUse(p, 'catch') },
         teamReroll: true,

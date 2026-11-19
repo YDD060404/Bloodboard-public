@@ -273,6 +273,7 @@ export function startFromSetup(app: App, mode: SetupMode, cfg: ModeCfg = modeCfg
   const useDif = mode !== 'tournament' && cpuTeams.length === 1 && human.length === 1 && (dif.human > 0 || dif.computer > 0);
   const options = {
     rules: cfg.rules,
+    ...(cfg.overtime ? { overtime: true } : {}),
     ...(mode === 'league' ? {} : { play: mode === 'tournament' ? ('tournament' as const) : ('exhibition' as const) }),
     ...(cpuTeams.length ? { computer: { team: cpuTeams[0] }, coaches } : {}),
     ...(useDif ? { difficulty: { player: dif.human, computer: dif.computer } } : {}),
@@ -785,6 +786,11 @@ export function renderMatchSetup(app: App): HTMLElement {
   );
   const bc = budgetControl(app, mode, cfg);
   if (bc) grid.appendChild(bc);
+  grid.appendChild(h('label', { class: 'field' },
+    h('span', { class: 'flabel' }, 'Tied matches'),
+    h('span', null, h('input', { type: 'checkbox', id: 'setup-overtime', checked: !!cfg.overtime, onchange: (e: Event) => { cfg.overtime = (e.target as HTMLInputElement).checked; remember(app); } }), ' Require a winner'),
+    h('span', { class: 'hint' }, 'Play extra time, then a penalty shoot-out if still tied (p.83).'),
+  ));
   if (mode === 'tournament')
     grid.appendChild(
       h(

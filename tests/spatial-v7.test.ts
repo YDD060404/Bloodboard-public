@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import * as Engine from '../src/engine/index';
 import { bindEngine, nextMove, waitingFor } from '../src/ai/index';
 import { Session, callService } from '../src/platform/index';
-import { type AdviceRequest, ADVICE_RESPONSE_SCHEMA, PROFILES, actorFrame, adviceRequest, attackRightTransform, frameOf, fromActorFrame, maskHash, playerDestinations, remapGrid, resolveProfile, resolveSpatialAdvice, spatialMask, toActorFrame } from '../src/platform/spatial';
+import { type AdviceRequest, ADVICE_RESPONSE_SCHEMA, PROFILES, actorFrame, adviceRequest, attackRightTransform, frameOf, fromActorFrame, maskHash, moveInputFor, playerDestinations, remapGrid, resolveProfile, resolveSpatialAdvice, spatialMask, toActorFrame } from '../src/platform/spatial';
 import { revisionOf } from '../src/platform/observe';
 
 bindEngine(Engine);
@@ -42,7 +42,10 @@ for (const format of ['sevens', 'standard'] as const) {
     // every listed destination validates with the engine, using ITS route; probabilities are real
     for (const x of d.destinations.slice(0, 80)) {
       assert.ok(x.pRoute > 0 && x.pRoute <= 1);
-      const errs = Engine.validateInput(s, { kind: 'player', playerId: mover.id, action: 'move', path: x.route.map((c: any) => ({ to: c })) } as never);
+      // (this used kind 'player', which the engine used to accept as an unknown kind without checking anything)
+      const input = moveInputFor(s, mover.id, { x: x.x, y: x.y }) as Engine.PlayerActionInput;
+      assert.deepEqual(input.path.map((st) => ({ x: st.to.x, y: st.to.y })), x.route.map((c: any) => ({ x: c.x, y: c.y })), `the input moves along the listed route to ${x.x},${x.y}`);
+      const errs = Engine.validateInput(s, input);
       assert.deepEqual(errs, [], `route to ${x.x},${x.y}`);
     }
     // the mask is exactly the destinations plus the stay square, and nothing else

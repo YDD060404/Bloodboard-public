@@ -4,10 +4,12 @@ import { ActionStop, Ctx, DEFAULT_POLICY, IllegalAction, NeedDecision } from './
 import { RngDice, type DiceSource } from './dice';
 import { describeMatchInput, isMatchInput } from './match';
 import { validateInput } from './planner';
-import { cloneState, findPlayer, label } from './state';
+import { inputShapeReason } from './inputShape';
+import { cloneState, expireChomped, findPlayer, label } from './state';
 import type { ActionInput, DecisionChoice, DecisionRecord, ExecutionResult, GameEvent, GameState, LogEntry, PlanSummaryForLog } from './types';
 
 export function describeInput(s: GameState, input: ActionInput): string {
+  if (inputShapeReason(input)) return 'Malformed input';
   if (input.kind === 'endTurn') return `${s.teams[s.turn.active].name}: End Turn`;
   if (input.kind === 'endActivation') {
     const p = findPlayer(s, s.turn.activation?.playerId);
@@ -63,6 +65,7 @@ function forLog(events: GameEvent[]): GameEvent[] {
 
 function finish(ctx: Ctx, base: GameState, input: ActionInput, plan: PlanSummaryForLog | undefined, decisions: DecisionRecord[]): ExecutionResult {
   const s = ctx.s;
+  expireChomped(s);
   ctx.flushDice();
   s.pending = null;
   const outcome: LogEntry['outcome'] = ctx.touchdown ? 'touchdown' : ctx.turnover ? 'turnover' : ctx.completed ? 'completed' : 'stopped';
@@ -90,6 +93,7 @@ function run(base: GameState, input: ActionInput, decisions: DecisionRecord[], p
     runInput(ctx, input, { preview: false });
   } catch (e) {
     if (e instanceof NeedDecision) {
+      expireChomped(work);
       work.pending = { base, input, decisions, request: e.request, events: forLog(ctx.events), plan };
       return { status: 'awaitingDecision', state: work, events: ctx.events, decision: e.request };
     }
@@ -111,6 +115,8 @@ function run(base: GameState, input: ActionInput, decisions: DecisionRecord[], p
  * 'awaitingDecision' and `state.pending` describes it; call `decide` next.
  */
 export function execute(state: GameState, input: ActionInput, plan?: PlanSummaryForLog, dice?: (s: GameState) => DiceSource): ExecutionResult {
+  const shape = inputShapeReason(input);
+  if (shape) return { status: 'illegal', state, events: [], error: shape };
   if (state.pending) return { status: 'illegal', state, events: [], error: 'A decision is pending.' };
   if (state.phase !== 'play' && !isMatchInput(input) && input.kind !== 'wizard') return { status: 'illegal', state, events: [], error: 'The game is not in play.' };
   // Reject illegal inputs before any dice are rolled (same checks as planning).

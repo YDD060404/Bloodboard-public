@@ -284,7 +284,7 @@ export function performFoul(ctx: Ctx, p: Player, target: Player, act: Activation
   if (broken) {
     const out: { faces?: number[] } = {};
     const hadBall = hasBall(s, target);
-    injuryRoll(ctx, target, dpSource && !dpSource.used ? [dpSource] : [], false, { out, rerollBy: p });
+    injuryRoll(ctx, target, dpSource && !dpSource.used ? [dpSource] : [], false, { out, rerollBy: p, fouler: p });
     if (out.faces && out.faces[0] === out.faces[1]) {
       doubled = true;
       ctx.emit('note', 'A natural double on the Injury Roll: the referee saw the Foul.', rule);

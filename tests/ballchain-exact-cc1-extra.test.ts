@@ -136,6 +136,7 @@ test('cc1+ exact chain: Diving Catch by the opposing team on pass, passTarget, k
   b.add('B', 'orc', 'lineman', c(14, 9), { id: 'B2' });
   b.give(a1);
   const s = b.start();
+  s.options.ffbParity = 3; // frozen 7.0.1 Diving Catch behavior
   captain(s, s.players.find((p) => p.id === 'A2')!);
   for (const kind of ['pass', 'passTarget', 'kick', 'throwIn', 'barikA', 'barikB'] as const) assertSame(s, { t: 'arrive', sq: c(12, 7), kind }, P0, `opp DC ${kind}`);
 });

@@ -1,6 +1,7 @@
 import { SKILL_BY_ID } from './skills';
 import { BUILD_FINGERPRINT } from './fingerprint';
 import type { GameState, TeamId } from './types';
+import { inputShapeReason } from './inputShape';
 
 /** V6: persisted coach memory of one side, valid only for the same coach, coach version and context schema. */
 export interface StoredCoachContext {
@@ -95,11 +96,14 @@ export function checkCompatibility(save: SaveFile): SaveCompatibility {
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v);
+const isSq = (v: unknown): v is { x: number; y: number } => isObj(v) && isInt(v.x) && isInt(v.y);
 
 /** Structural validation of a GameState (the JSON Schema in docs/schemas mirrors this). */
 export function validateState(v: unknown): string[] {
   const e: string[] = [];
   if (!isObj(v)) return ['state must be an object'];
+  const sevens = v.variant === 'sevens';
+  const onBoard = (c: { x: number; y: number }) => c.x >= 0 && c.y >= 0 && c.x < (sevens ? 20 : 26) && c.y < (sevens ? 11 : 15);
   if (v.format !== 'bloodboard-state') e.push('state.format must be "bloodboard-state"');
   if (v.version !== 1) e.push('state.version must be 1');
   if (v.variant !== undefined && v.variant !== 'standard' && v.variant !== 'sevens') e.push('state.variant must be "standard" or "sevens" when present');
@@ -110,7 +114,20 @@ export function validateState(v: unknown): string[] {
     if (!isObj(m)) e.push('state.match must be an object');
     else {
       if (m.kind !== 'league' && m.kind !== 'tournament') e.push('state.match.kind must be "league" or "tournament"');
-      if (m.half !== 1 && m.half !== 2) e.push('state.match.half must be 1 or 2');
+      if (m.half !== 1 && m.half !== 2 && m.half !== 3) e.push('state.match.half must be 1, 2 or 3');
+      const overtime = isObj(m.options) ? m.options.overtime : undefined;
+      if (overtime !== undefined && typeof overtime !== 'boolean') e.push('state.match.options.overtime must be a boolean');
+      if (m.half === 3 && (overtime !== true || !isObj(v.turn) || v.turn.half !== 3)) e.push('extra time requires overtime enabled and matching turn period');
+      if (isObj(m.result) && m.result.penalties !== undefined) {
+        const penalties = m.result.penalties;
+        if (v.phase !== 'fullTime' || m.half !== 3 || !isObj(m.result.score) || m.result.score.A !== m.result.score.B ||
+          !isObj(penalties) || !isInt(penalties.A) || !isInt(penalties.B) ||
+          Number(penalties.A) < 0 || Number(penalties.B) < 0 || Number(penalties.A) + Number(penalties.B) !== 5 ||
+          m.result.winner !== (Number(penalties.A) > Number(penalties.B) ? 'A' : 'B')) {
+          e.push('penalties require a tied extra-time score, five resolved roll-offs and the corresponding winner');
+        }
+      }
+      if (m.trapdoors !== undefined && (!Array.isArray(m.trapdoors) || !m.trapdoors.length || !m.trapdoors.every((t) => isObj(t) && Number.isInteger((t as Record<string, unknown>).x) && Number.isInteger((t as Record<string, unknown>).y)))) e.push('state.match.trapdoors must be a non-empty list of {x, y} squares');
     }
   } else if (['pregame', 'driveSetup', 'kickoff', 'fullTime'].includes(v.phase as string)) e.push(`state.phase "${v.phase as string}" needs state.match`);
   if (!['perfect', 'verySunny', 'pouringRain', 'blizzard', 'swelteringHeat'].includes(v.weather as string)) e.push('state.weather is invalid');
@@ -140,14 +157,69 @@ export function validateState(v: unknown): string[] {
       if (!['pitch', 'reserves', 'ko', 'cas', 'sentOff'].includes(p.location as string)) e.push(`players[${i}].location is invalid`);
       if (!['standing', 'prone', 'stunned'].includes(p.stance as string)) e.push(`players[${i}].stance is invalid`);
       if (p.location === 'pitch' && !isObj(p.pos)) e.push(`players[${i}].pos is required on the pitch`);
+      if (!Array.isArray(p.keywords) || !p.keywords.every((k) => typeof k === 'string')) e.push(`players[${i}].keywords must be a list of strings`);
+      if (p.usage !== undefined && !isObj(p.usage)) e.push(`players[${i}].usage must be an object when present`);
+      if (p.pos !== undefined && p.pos !== null && !isSq(p.pos)) e.push(`players[${i}].pos must have integer x and y`);
+      else if (p.location === 'pitch' && isSq(p.pos) && !onBoard(p.pos)) e.push(`players[${i}].pos is off the pitch`);
       if (!Array.isArray(p.skills)) e.push(`players[${i}].skills must be an array`);
       else (p.skills as unknown[]).forEach((s) => {
         if (!isObj(s) || typeof s.id !== 'string' || !SKILL_BY_ID[s.id]) e.push(`players[${i}] has an unknown skill ${JSON.stringify(s)}`);
       });
     });
+  // Cross-player invariants hold in settled states. A pending (mid-action) snapshot may be caught between two steps of
+  // one action (e.g. a ball carrier pushed into the crowd, asked about the Apothecary before the throw-in), so there
+  // only the types are checked; its pending.base, the settled state the action is replayed from, gets every check.
+  const settled = v.pending === undefined || v.pending === null;
+  if (Array.isArray(v.players)) {
+    const ids = new Set<string>();
+    const squares = new Set<string>();
+    for (const p of v.players as Record<string, unknown>[]) {
+      if (!isObj(p)) continue;
+      if (typeof p.id === 'string') {
+        if (ids.has(p.id)) e.push(`player id ${p.id} is used twice`);
+        ids.add(p.id);
+      }
+      if (settled && p.location === 'pitch' && isSq(p.pos)) {
+        const k = `${p.pos.x},${p.pos.y}`;
+        if (squares.has(k)) e.push(`two players stand on square ${k}`);
+        squares.add(k);
+      }
+    }
+  }
+  if (isObj(v.teams))
+    for (const t of ['A', 'B']) {
+      const tm = (v.teams as Record<string, unknown>)[t];
+      if (isObj(tm) && tm.specialRules !== undefined && !(Array.isArray(tm.specialRules) && tm.specialRules.every((r) => typeof r === 'string'))) e.push(`teams.${t}.specialRules must be a list of strings when present`);
+    }
+  if (isObj(v.match) && !isObj(v.match.options)) e.push('state.match.options must be an object');
   if (!isObj(v.ball) || !['held', 'ground', 'none'].includes((v.ball as Record<string, unknown>).kind as string)) e.push('state.ball is invalid');
+  else if (v.ball.kind === 'ground' && !(isSq(v.ball.pos) && onBoard(v.ball.pos))) e.push('state.ball.pos must be a square on the pitch');
+  else if (v.ball.kind === 'held') {
+    const carrier = Array.isArray(v.players) ? (v.players as Record<string, unknown>[]).find((p) => isObj(p) && p.id === (v.ball as Record<string, unknown>).playerId) : undefined;
+    if (!carrier) e.push('state.ball is held by an unknown player');
+    else if (settled && carrier.location !== 'pitch') e.push('state.ball is held by a player who is not on the pitch');
+  }
   if (!isObj(v.rng) || !isInt((v.rng as Record<string, unknown>).seed) || !isInt((v.rng as Record<string, unknown>).counter)) e.push('state.rng must have integer seed and counter');
   if (!isObj(v.turn) || !['A', 'B'].includes((v.turn as Record<string, unknown>).active as string)) e.push('state.turn.active must be A or B');
+  else {
+    const t = v.turn;
+    const strs = (x: unknown) => Array.isArray(x) && x.every((y) => typeof y === 'string');
+    if (!isObj(t.used) || Object.entries(t.used).some(([k, x]) => (k === 'foulBy' ? !strs(x) : typeof x !== 'boolean'))) e.push('state.turn.used must map each Action to true/false (foulBy: player ids)');
+    if (!strs(t.stunnedAtStart)) e.push('state.turn.stunnedAtStart must be a list of player ids');
+    if (t.activation !== null && t.activation !== undefined && !(isObj(t.activation) && typeof t.activation.playerId === 'string')) e.push('state.turn.activation must be null or name a player');
+  }
+  if (v.pending !== undefined && v.pending !== null) {
+    const pd = v.pending;
+    const req = isObj(pd) ? pd.request : undefined;
+    if (!isObj(pd) || !isObj(req) || typeof req.id !== 'string' || !Array.isArray(req.options) || !req.options.length || !req.options.every((o) => isObj(o) && typeof o.id === 'string')) e.push('state.pending must hold a decision request with an id and options');
+    else {
+      if (!Array.isArray(pd.decisions) || !Array.isArray(pd.events)) e.push('state.pending.decisions and .events must be lists');
+      const why = inputShapeReason(pd.input);
+      if (why) e.push(`state.pending.input: ${why}`);
+      if (!isObj(pd.base) || pd.base.pending) e.push('state.pending.base must be the state before the action');
+      else for (const m of validateState(pd.base)) e.push(`state.pending.base: ${m}`);
+    }
+  }
   if (!Array.isArray(v.log)) e.push('state.log must be an array');
   return e;
 }

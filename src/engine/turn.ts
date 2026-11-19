@@ -4,10 +4,10 @@ import { adjacent, dist, fmt, inScoringEndZone, neighbours } from './board';
 import { ActionStop, Ctx } from './context';
 import { checkTouchdown } from './ball';
 import { goDown } from './injury';
-import { animalSavagery, bloodlust, bloodlustEnd, takeRoot } from './traits';
+import { animalSavagery, bloodlust, bloodlustEnd, needsSquigRageRoll, takeRoot } from './traits';
 import { rollTest } from './roll';
 import { R } from './rules';
-import { ballHolder, canUse, findPlayer, hasBall, hasSkill, hasTackleZone, label, markersOf, other, pitchPlayers, playerAt } from './state';
+import { ballHolder, canUse, ffbParity, findPlayer, hasBall, hasSkill, hasTackleZone, label, markersOf, other, pitchPlayers, playerAt } from './state';
 import type { Activation, ActionType, Coord, GameState, Player, SpecialId } from './types';
 import { askStar, dropTempSkills, spendStar, starOnDeclare, starReady } from './stars';
 import { setDownCarried } from './starActions';
@@ -21,7 +21,7 @@ export const ACTIVATION_TRAITS = ['boneHead', 'reallyStupid', 'unchannelledFury'
  */
 export function canScoreWithoutDice(s: GameState, p: Player): boolean {
   if (!p.pos || p.stance !== 'standing' || !hasBall(s, p)) return false;
-  if (ACTIVATION_TRAITS.some((t) => hasSkill(p, t))) return false;
+  if (ACTIVATION_TRAITS.some((t) => hasSkill(p, t)) || needsSquigRageRoll(s, p)) return false;
   if (inScoringEndZone(p.team, p.pos)) return true;
   const budget = p.ma;
   const seen = new Map<string, number>();
@@ -111,7 +111,7 @@ export function activationTraits(ctx: Ctx, p: Player, act: Activation): boolean 
   return true;
 }
 
-export function startActivation(ctx: Ctx, p: Player, action: ActionType, blitzTarget?: string, special?: SpecialId): Activation {
+export function startActivation(ctx: Ctx, p: Player, action: ActionType, blitzTarget?: string, special?: SpecialId): { act: Activation; wasDistracted: boolean } {
   const s = ctx.s;
   const act: Activation = {
     playerId: p.id,
@@ -134,6 +134,13 @@ export function startActivation(ctx: Ctx, p: Player, action: ActionType, blitzTa
   p.eyeGouged = false;
   act.stallingCandidate = canScoreWithoutDice(s, p);
   s.turn.activation = act;
+  return { act, wasDistracted };
+}
+
+/** Commit the action only after pre-declaration effects have resolved. */
+export function declareActivation(ctx: Ctx, p: Player, act: Activation, wasDistracted: boolean, special = act.special): void {
+  const s = ctx.s;
+  const { action, blitzTarget } = act;
   if (action === 'blitz') s.turn.used.blitz = true;
   if (action === 'pass') s.turn.used.pass = true;
   if (action === 'handoff') s.turn.used.handoff = true;
@@ -160,7 +167,6 @@ export function startActivation(ctx: Ctx, p: Player, action: ActionType, blitzTa
   const what = action === 'special' && special && SPECIAL_NAME[special] ? `${SPECIAL_NAME[special]} Special Action` : `${names[action]} Action`;
   ctx.emit('declare', `${label(p)} declares a ${what}${tgt ? ` targeting ${label(tgt)}` : ''}${wasDistracted ? ' (no longer Distracted)' : ''}.`, action === 'blitz' ? R.blitz : R.actions, { playerId: p.id, action, blitzTarget, special });
   starOnDeclare(ctx, p, act);
-  return act;
 }
 
 /** End the current activation, including the Stalling check (p.80-81). */
@@ -245,9 +251,18 @@ export function endTurn(ctx: Ctx, reason: 'voluntary' | 'turnover'): void {
   if (helpers.length) {
     const prone = pitchPlayers(s, opp).filter((q) => q.stance === 'prone' && helpers.some((h) => h.id !== q.id && dist(h.pos as Coord, q.pos as Coord) <= 3));
     for (const q of prone) {
+      const rule = { page: 132, title: 'Pick-me-up' };
       const r = ctx.roll({ dice: [6], interpret: ([n]) => (n >= 5 ? 'S' : 'F'), cacheKey: 'pmu5', by: q.team, judge: (v) => (v === 'S' ? 1 : -1) });
-      ctx.emit('roll', `Pick-me-up for ${label(q)}: rolled ${r.faces[0]}; needs 5+ — ${r.value === 'S' ? 'stands up' : 'stays Prone'}.`, { page: 132, title: 'Pick-me-up' });
-      if (r.value === 'S') q.stance = 'standing';
+      const optional = ffbParity(s, 4);
+      ctx.emit('roll', `Pick-me-up for ${label(q)}: rolled ${r.faces[0]}; needs 5+ — ${r.value === 'S' ? optional ? 'may stand up' : 'stands up' : 'stays Prone'}.`, rule);
+      if (r.value === 'S' && (!optional || ctx.ask({
+        type: 'skill',
+        team: q.team,
+        prompt: `Stand ${label(q)} up using Pick-me-up?`,
+        options: [{ id: 'yes', label: 'Stand up' }, { id: 'no', label: 'Stay Prone' }],
+        context: { skill: 'pickMeUp' },
+        rule,
+      }) === 'yes')) q.stance = 'standing';
     }
   }
   ctx.emit('turn', `${s.teams[team].name} Turn ${s.teams[team].turn} ends${reason === 'turnover' ? ' (Turnover)' : ''}.`, reason === 'turnover' ? R.turnover : R.turn);
@@ -266,7 +281,7 @@ export function startNextTurn(ctx: Ctx): void {
   if (s.teams[next].turn >= rulesFor(s).turnsPerHalf) {
     s.phase = 'halfOver';
     s.turn.activation = null;
-    ctx.emit('turn', `End of the half: ${s.teams[next].name} has no Turns left.`, R.turn);
+    ctx.emit('turn', `End of ${s.match?.half === 3 ? 'extra time' : 'the half'}: ${s.teams[next].name} has no Turns left.`, R.turn);
     return;
   }
   s.teams[next].turn += 1;

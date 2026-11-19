@@ -7,8 +7,8 @@
 import { BRAWLIN_BRUTES_PAGE, SPP_AWARD, SPP_LABEL, sppAward, type SppKind } from './advancement';
 import type { Ctx } from './context';
 import { ROSTER_BY_ID } from './rosters';
-import { label } from './state';
-import { playerFromRoster, type TeamPlayerDef } from './teams';
+import { ffbParity, label } from './state';
+import { draftTemplate, playerFromRoster, type TeamDef, type TeamPlayerDef } from './teams';
 import type { GameState, MatchState, Player, SppTally, TeamId } from './types';
 
 export const SPP_RULE = { page: 96, title: 'Earning Star Player Points' };
@@ -88,29 +88,78 @@ export function defaultMvpNominees(s: GameState, team: TeamId): string[] {
     .map((p) => p.id);
 }
 
+type SppTeam = Pick<TeamDef, 'rosterId' | 'sppMatches' | 'treasury' | 'variant'> & {
+  players: Array<Pick<TeamPlayerDef, 'id' | 'spp' | 'positionId'>>;
+};
+
+function survivingDraft<T extends { id: string }>(players: T[], s: GameState, team: TeamId): T[] {
+  if (!ffbParity(s, 4)) return players;
+  // Always Hungry (p.123): the eaten player is removed from the Team Draft List.
+  const eaten = new Set(s.players.filter((p) => p.team === team && p.casualtyResult === 'Eaten').map((p) => p.defId));
+  return players.filter((p) => !eaten.has(p.id));
+}
+
+/** Plague Ridden (pp.99,133) is an optional paid hire, distinct from Masters of Undeath's free hire. */
+export function plagueHireOffer(def: SppTeam, s: GameState, team: TeamId) {
+  if (s.phase !== 'fullTime' || s.match?.kind !== 'league' || !ffbParity(s, 4) || def.rosterId !== s.teams[team].rosterId) return undefined;
+  const player = s.players.find((p) => p.team === team && p.plagueRecruit && p.casualtyResult !== 'Dead' && p.casualtyResult !== 'Eaten');
+  const roster = def.rosterId ? ROSTER_BY_ID[def.rosterId] : undefined;
+  const position = roster?.positions.find((p) => p.id === player?.plagueRecruit);
+  if (!player || !position || !roster) return undefined;
+  const players = survivingDraft(def.players, s, team);
+  let reason: string | undefined;
+  if (players.length >= draftTemplate(def).maxPlayers) reason = 'The Team Draft List is full.';
+  else if (players.filter((p) => p.positionId === position.id).length >= Number(position.qty.split('-')[1])) reason = 'The roster position limit is reached.';
+  else if ((def.treasury ?? 0) < position.cost) reason = 'The Treasury cannot cover the hiring fee.';
+  return { player, roster, position, reason };
+}
+
 /**
  * Add the SPP `team` earned in this League match to its saved roster (by
  * TeamPlayerDef id). Returns a copy of the team and what was added; the
  * caller marks the match (`match.sppApplied`) so it is never added twice.
  */
-export function applyMatchSpp<T extends { players: Array<{ id: string; spp?: number }>; sppMatches?: string[]; rosterId?: string }>(
+export function applyMatchSpp<T extends SppTeam>(
   def: T,
   s: GameState,
   team: TeamId,
-  opts: { hireRaised?: boolean } = {},
-): { team: T; added: Array<{ defId: string; name: string; spp: number }>; hired: string[] } {
+  opts: { hireRaised?: boolean; hirePlague?: boolean } = {},
+): { team: T; added: Array<{ defId: string; name: string; spp: number }>; hired: string[]; plagueHire?: string } {
   const m = s.match;
   if (!m || m.kind !== 'league') throw new Error('Only League matches award Star Player Points (p.96).');
   if (s.phase !== 'fullTime') throw new Error('Star Player Points are added after the final whistle.');
   const key = matchKey(s);
   if (m.sppApplied?.[team] || def.sppMatches?.includes(key)) throw new Error('These Star Player Points have already been added to the team.');
-  const out = { ...def, players: def.players.map((p) => ({ ...p })), sppMatches: [...(def.sppMatches ?? []), key] } as T;
+  const out = {
+    ...def,
+    players: survivingDraft(def.players, s, team).map((p) => ({ ...p })),
+    sppMatches: [...(def.sppMatches ?? []), key],
+  } as T;
   const added: Array<{ defId: string; name: string; spp: number }> = [];
   for (const row of postGameSpp(s, team)) {
     const tp = row.defId ? out.players.find((p) => p.id === row.defId) : undefined;
     if (!tp) continue;
     tp.spp = (tp.spp ?? 0) + row.total;
     added.push({ defId: tp.id, name: row.name, spp: row.total });
+  }
+  let plagueHire: string | undefined;
+  if (opts.hirePlague) {
+    const offer = plagueHireOffer(def, s, team);
+    if (!offer) throw new Error('No Plague Ridden Lineman is available to hire (p.133).');
+    if (offer.reason) throw new Error(offer.reason);
+    const { player, roster, position } = offer;
+    const nums = new Set((out.players as TeamPlayerDef[]).map((p) => p.number));
+    let n = player.number;
+    while (nums.has(n)) n++;
+    const hire = playerFromRoster(roster, position.id, n, `${key}-plague-${player.id}`);
+    const earned = sppTotal(m.spp?.[player.id], s.teams[team].specialRules);
+    if (earned) {
+      hire.spp = earned;
+      added.push({ defId: hire.id, name: hire.name, spp: earned });
+    }
+    (out.players as TeamPlayerDef[]).push(hire);
+    out.treasury = (out.treasury ?? 0) - position.cost;
+    plagueHire = `#${n} ${hire.name} for ${position.cost.toLocaleString('en-GB')} gp`;
   }
   // Masters of Undeath (p.155): a Lineman raised during the game may be hired for free if the Team Draft List has fewer than 16 players.
   const hired: string[] = [];
@@ -126,7 +175,7 @@ export function applyMatchSpp<T extends { players: Array<{ id: string; spp?: num
       hired.push(`#${np.number} ${np.name}`);
     }
   }
-  return { team: out, added, hired };
+  return { team: out, added, hired, ...(plagueHire ? { plagueHire } : {}) };
 }
 
 /** Masters of Undeath (p.155): the Linemen `team` raised during this game. */

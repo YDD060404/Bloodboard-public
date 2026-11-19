@@ -189,12 +189,13 @@ test('Under Scrutiny (15): an opposition fouler who breaks armour is Sent-off wi
   assert.equal(r.status, 'turnover');
 });
 
-test('Throw a Rock (14): once per game at the start of your Turn — a random opposition player, 4+ Knocked Down', () => {
+test('Throw a Rock (14): once per game between two Turns — a random opposition player, 4+ Knocked Down', () => {
   const s0 = toPlay(HUM(), ORC(), 7);
   const s = structuredClone(s0);
   s.match!.prayers = { A: [14], B: [] };
   s.turn.active = 'A';
   s.turn.activation = null;
+  s.turn.betweenTurns = true; // the opposing Turn has just ended
   for (const q of s.players) q.activated = false;
   const opp = s.players.filter((q) => q.team === 'B' && q.location === 'pitch').sort((a, b) => a.number - b.number);
   assert.deepEqual(validateInput(s, { kind: 'throwARock', team: 'A' }), []);
@@ -209,7 +210,7 @@ test('Throw a Rock (14): once per game at the start of your Turn — a random op
   // Not after a player was activated.
   const s2 = structuredClone(s);
   s2.players.find((q) => q.team === 'A' && q.location === 'pitch')!.activated = true;
-  assert.match(validateInput(s2, { kind: 'throwARock', team: 'A' }).join(), /before any player is activated/);
+  assert.match(validateInput(s2, { kind: 'throwARock', team: 'A' }).join(), /before the next Turn's first activation/);
 });
 
 test('Treacherous Trapdoor (1): entering a Trapdoor square (6,1 / 19,13 on the standard pitch), D6 1 → falls through (Crowd injury), Turnover', () => {

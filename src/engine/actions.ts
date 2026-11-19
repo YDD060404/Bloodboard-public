@@ -2,8 +2,8 @@ import { usePitch } from './variant';
 import { adjacent, dist, eq, fmt } from './board';
 import { blockBlockedReason, hitAndRun, performBlock } from './block';
 import { bounce, checkTouchdown } from './ball';
-import { ActionStop, Ctx, IllegalAction, type Mod } from './context';
-import { maxRushes, moveStep, payMovement, standUp } from './move';
+import { ActionStop, Ctx, IllegalAction } from './context';
+import { maxRushes, moveStep, payMovement, pickUpMods, standUp } from './move';
 import { passBlockedReason, passInfo, performHandoff, performPass } from './pass';
 import { chargeReason, endCharge, isMatchInput, resolveMatchInput } from './match';
 import { performThrowTeamMate, ttmBlockedReason } from './special';
@@ -13,12 +13,12 @@ import { performMultipleBlock } from './block';
 import { rollTest } from './roll';
 import { R } from './rules';
 import { BLOCKS_ACTIVATION, gated, SKILL_BY_ID } from './skills';
-import { canUse, faq2026, findPlayer, getPlayer, hasBall, hasSkill, hasTackleZone, label, markersOf, other, pitchPlayers } from './state';
-import { activationTraits, endActivation, endTurn, finishDrive, forgo, startActivation } from './turn';
+import { canUse, faq2026, ffbParity, findPlayer, getPlayer, hasBall, hasSkill, hasTackleZone, label, markersOf, other, pitchPlayers } from './state';
+import { activationTraits, declareActivation, endActivation, endTurn, finishDrive, forgo, startActivation } from './turn';
 import { foulTakenReason, spendStar, starReady } from './stars';
 import { bilerotAfterBlock, chooseStarPlayer, startRuleReason, startRuleTargets, useStartRule } from './starActions';
 import { castWizard } from './wizard';
-import { bloodlustSettled } from './traits';
+import { bloodlustSettled, squigRage } from './traits';
 import { DESPERATE, DESPERATE_NUMBER, DESPERATE_RULE, desperateLeft, razzlePairReason, spendDesperate } from './desperate';
 import { sendOff } from './foul';
 import type { ActionInput, ActionType, Coord, GameState, Player, PlayerActionInput, SpecialId } from './types';
@@ -96,7 +96,7 @@ export function actionOptions(s: GameState, p: Player): ActionAvailability[] {
   add('block', 'Block', blockReason);
   add('blitz', 'Blitz', s.turn.used.blitz ? 'The Blitz Action has already been declared this Turn.' : null);
   add('pass', 'Pass', s.turn.used.pass ? 'The Pass Action has already been declared this Turn.' : passBlockedReasonState(s, p));
-  add('handoff', 'Hand-off', s.turn.used.handoff ? 'The Hand-off Action has already been declared this Turn.' : hasSkill(p, 'myBall') ? 'My Ball: cannot Hand-off (p.132).' : null);
+  add('handoff', 'Hand-off', s.turn.used.handoff ? 'The Hand-off Action has already been declared this Turn.' : handoffReason(p));
   add('secure', 'Secure the Ball', s.turn.used.secure ? 'The Secure the Ball Action has already been declared this Turn.' : secureReason(s, p));
   add('foul', 'Foul', foulTakenReason(s, p) ?? foulReason(s, p));
   if (hasSkill(p, 'throwTeamMate')) add('ttm', 'Throw Team-mate', ttmBlockedReason(s, p));
@@ -109,7 +109,9 @@ export function actionOptions(s: GameState, p: Player): ActionAvailability[] {
       continue;
     }
     let why: string | null = null;
-    if (info.once && s.turn.used[info.once]) why = `Only one ${info.name} Special Action per Turn (p.${info.page}).`;
+    if (id === 'punt' && hasSkill(p, 'noBall')) why = 'No Ball: cannot declare a Punt (p.132).';
+    else if (id === 'punt' && ffbParity(s, 4) && hasSkill(p, 'myBall')) why = 'My Ball: cannot give up possession by Punting (p.132).';
+    else if (info.once && s.turn.used[info.once]) why = `Only one ${info.name} Special Action per Turn (p.${info.page}).`;
     else if (!standing && !info.move) why = `Only a Standing player can use ${info.name}.`;
     else if (info.targeted && !info.move && !(p.pos && specialTargets(s, p, id).length) && startRuleReason(s, p, 'special', id) !== null) why = `No Standing opposition player is adjacent (p.${info.page}).`;
     // Bilerot Vomitflesh has Projectile Vomit only through his special rule (once per half).
@@ -132,7 +134,15 @@ function passBlockedReasonState(s: GameState, p: Player): string | null {
   return passBlockedReason(ctxLike, p);
 }
 
+/** Why `p` can never declare a Hand-off (null: it can): My Ball and No Ball (p.132). */
+function handoffReason(p: Player): string | null {
+  if (hasSkill(p, 'myBall')) return 'My Ball: cannot Hand-off (p.132).';
+  if (hasSkill(p, 'noBall')) return 'No Ball: cannot Hand-off (p.132).';
+  return null;
+}
+
 export function secureReason(s: GameState, p: Player): string | null {
+  if (hasSkill(p, 'noBall')) return 'No Ball: cannot declare Secure the Ball (p.132).';
   if (s.ball.kind !== 'ground') return 'The ball must be loose on the ground (p.59).';
   if (p.keywords.some((k) => k.toLowerCase() === 'big guy')) return 'Big Guy players cannot declare Secure the Ball (p.51).';
   if (hasSkill(p, 'unsteady')) return 'Unsteady: cannot declare Secure the Ball (p.138).';
@@ -229,7 +239,8 @@ function resolveInput(ctx: Ctx, input: ActionInput): void {
       endActivation(ctx);
       return;
     case 'forgo': {
-      const p = getPlayer(s, input.playerId);
+      const p = findPlayer(s, input.playerId);
+      if (!p) throw new IllegalAction('Unknown player.');
       if (p.team !== s.turn.active || p.activated) throw new IllegalAction('This player cannot forego an activation now.');
       forgo(ctx, p);
       return;
@@ -254,8 +265,8 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
   let act = s.turn.activation;
   // Block targets may become unavailable while resolving activation traits.
   // A Blitz retains its declared target; a normal Block may select another legal opponent.
-  const initialTarget = input.blockTarget ? findPlayer(s, input.blockTarget) : undefined;
-  const targetWasStanding = !!initialTarget && initialTarget.team !== p.team && initialTarget.location === 'pitch' && initialTarget.stance === 'standing';
+  let initialTarget = input.blockTarget ? findPlayer(s, input.blockTarget) : undefined;
+  let targetWasStanding = !!initialTarget && initialTarget.team !== p.team && initialTarget.location === 'pitch' && initialTarget.stance === 'standing';
   let activationChangedTarget = false;
   if (act && act.playerId !== p.id) {
     endActivation(ctx);
@@ -265,7 +276,7 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
   const why = activationBlockReason(s, p);
   if (why) throw new IllegalAction(why);
   // Sevens Desperate Measures used with this input (Spike! 22 p.15).
-  const dm = input.desperate;
+  let dm = input.desperate;
   if (dm) {
     const reason = desperateInputReason(s, p, input);
     if (reason) throw new IllegalAction(reason);
@@ -290,7 +301,28 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
       if (sr) throw new IllegalAction(sr);
       if (input.starTarget && !startRuleTargets(s, p).some((q) => q.id === input.starTarget)) throw new IllegalAction('The chosen player cannot be the target of this Star Player rule now.');
     } else if (input.starTarget) throw new IllegalAction('A Star Player rule target needs starRule.');
-    act = startActivation(ctx, p, input.action, input.blitzTarget, input.special ?? (input.vomitTarget ? 'projectileVomit' : undefined));
+    const started = startActivation(ctx, p, input.action, input.blitzTarget, input.special ?? (input.vomitTarget ? 'projectileVomit' : undefined));
+    act = started.act;
+    const rage = squigRage(ctx, p, () => {
+      if (!p.pos || chargeReason(s, p, 'block') || (p.stance === 'prone' && !canUse(p, 'jumpUp'))) return [];
+      // Jump Up can make a Prone player eligible before the Block.
+      const standing = p.stance === 'standing' ? p : { ...p, stance: 'standing' as const };
+      return pitchPlayers(s, other(p.team)).filter((q) => !blockBlockedReason(ctx, standing, q));
+    });
+    if (rage === 'distracted' || ctx.turnover || ctx.touchdown) {
+      act.over = true;
+      throw new ActionStop('squig rage');
+    }
+    if (rage) {
+      input = { kind: 'playerAction', playerId: p.id, action: 'block', path: [], blockTarget: rage.id };
+      initialTarget = rage;
+      targetWasStanding = true;
+      act.action = 'block';
+      delete act.special;
+      delete act.blitzTarget;
+      dm = undefined;
+    }
+    declareActivation(ctx, p, act, started.wasDistracted, input.special ?? (input.vomitTarget ? 'projectileVomit' : undefined));
     if (dm === 'razzleDazzle') {
       act.razzle = { first: input.action };
       spendDesperate(ctx, p.team, 'razzleDazzle', `${label(p)} may declare a second, different Action this activation (not two that both contain a Move).`);
@@ -356,16 +388,19 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
 
   // Fumblerooski (p.128): leave the ball in the square this move starts from.
   if (input.leaveBall) {
+    if (ffbParity(s, 4) && hasSkill(p, 'myBall')) throw new IllegalAction('My Ball: cannot leave the ball behind (p.132).');
     if (gated('fumblerooski') || !canUse(p, 'fumblerooski')) throw new IllegalAction('Only a player with Fumblerooski can leave the ball behind (p.128).');
     if (a.action !== 'move') throw new IllegalAction('Fumblerooski is used during a Move Action (p.128).');
     if (!hasBall(s, p) || !input.path.length) throw new IllegalAction('Fumblerooski: the player must hold the ball and move out of the square (p.128).');
-    s.ball = { kind: 'ground', pos: { ...(p.pos as Coord) } };
-    ctx.emit('ball', `${label(p)} leaves the ball in ${fmt(p.pos)} (Fumblerooski, no Turnover).`, { page: 128, title: 'Fumblerooski' }, { to: p.pos });
+    if (!ffbParity(s, 4)) {
+      s.ball = { kind: 'ground', pos: { ...(p.pos as Coord) } };
+      ctx.emit('ball', `${label(p)} leaves the ball in ${fmt(p.pos)} (Fumblerooski, no Turnover).`, { page: 128, title: 'Fumblerooski' }, { to: p.pos });
+    }
   }
 
   input.path.forEach((step, i) => {
     const last = i === input.path.length - 1;
-    moveStep(ctx, p, a, step, { noPickup: a.action === 'secure' && last });
+    moveStep(ctx, p, a, step, { noPickup: a.action === 'secure' && last, leaveBall: i === 0 && !!input.leaveBall && ffbParity(s, 4) });
   });
 
   switch (a.action) {
@@ -488,7 +523,10 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput): void {
         spendStar(ctx, p, 'Projectile Vomit (once per half).');
       }
       if (info.targeted) {
-        if (target) performTargetedSpecial(ctx, p, getPlayer(s, target), a, spId, false);
+        if (target) {
+          performTargetedSpecial(ctx, p, getPlayer(s, target), a, spId, false);
+          if (ffbParity(s, 4) && spId === 'stab' && !ctx.turnover && !ctx.touchdown && p.location === 'pitch' && p.stance === 'standing') hitAndRun(ctx, p, a);
+        }
         else if (!info.move) throw new IllegalAction(`Choose the player to use ${info.name} on.`);
       } else if (spId === 'bombardier') {
         if (!input.bombTarget) throw new IllegalAction('Choose the target square for the bomb.');
@@ -557,14 +595,12 @@ function secureTheBall(ctx: Ctx, p: Player, a: NonNullable<GameState['turn']['ac
     a.over = true;
     throw new ActionStop('secure failed');
   }
-  const mods: Mod[] = [];
-  if (s.weather === 'pouringRain') mods.push({ label: 'Pouring Rain', value: -1 });
   const res = rollTest(ctx, {
     kind: 'secure',
     player: p,
     label: `${label(p)} secures the ball in ${fmt(p.pos)}`,
     target: 2,
-    mods,
+    mods: pickUpMods(ctx, p, true),
     rule: R.secure,
     teamReroll: true,
     proAllowed: true,
@@ -628,7 +664,7 @@ export function razzleSecondReason(s: GameState, p: Player, act: NonNullable<Gam
   const used = s.turn.used;
   if (action === 'blitz' && used.blitz) return 'The Blitz Action has already been declared this Turn.';
   if (action === 'pass') return used.pass ? 'The Pass Action has already been declared this Turn.' : passBlockedReasonState(s, p);
-  if (action === 'handoff' && used.handoff) return 'The Hand-off Action has already been declared this Turn.';
+  if (action === 'handoff') return used.handoff ? 'The Hand-off Action has already been declared this Turn.' : handoffReason(p);
   if (action === 'secure') return used.secure ? 'The Secure the Ball Action has already been declared this Turn.' : secureReason(s, p);
   if (action === 'foul') return foulTakenReason(s, p) ?? foulReason(s, p);
   if (action === 'block' && !pitchPlayers(s, other(p.team)).some((q) => q.stance === 'standing' && q.pos && p.pos && adjacent(q.pos, p.pos))) return 'No adjacent Standing opposition player to Block.';

@@ -211,3 +211,38 @@ test('protocol constant and public-state redaction are stable', () => {
   const s = makeMatch(1); const p = publicState(s);
   assert.equal(p.rng.seed, 0); assert.equal(s.rng.seed !== 0, true);
 });
+
+test('malformed or unknown inputs from a client are refused as illegal: no throw, no revision, nothing journaled', () => {
+  const ctx = seated();
+  const room = ctx.room; room.start({ token: ctx.ta, state: makeMatch(7) });
+  const before = room.cmds.length;
+  // Before the engine's input-shape check, {kind:'foo'} was "completed" (a new revision and a journal record) and the
+  // others threw a TypeError out of describeInput/execute (the HTTP layer answered 500).
+  for (const input of [{ kind: 'foo' }, { kind: 'throwARock', team: 5 }, { kind: 'weatherMage', team: ['A'], modifier: 1 }, { kind: 'playerAction', playerId: 'A1', action: 'move', path: 'B6' }, { kind: 'forgo', playerId: 'nobody' }]) {
+    let r;
+    assert.doesNotThrow(() => { r = room.command({ token: ctx.ta, commandId: cid(), baseRev: room.rev, kind: 'action', input }); }, JSON.stringify(input));
+    assert.equal(r.ok, false, JSON.stringify(input));
+    assert.ok(['illegal', 'not_your_turn'].includes(r.code), `${JSON.stringify(input)}: ${r.code}`);
+    assert.equal(room.rev, 0);
+  }
+  assert.equal(room.cmds.length, before, 'nothing recorded');
+});
+
+test('start: a client state with a corrupted field the engine reads is refused as bad_state (it used to be accepted and crash later)', () => {
+  for (const corrupt of [
+    (s) => { s.players[0].keywords = 99; },
+    (s) => { s.teams.B.specialRules = -1; },
+    (s) => { s.turn.used = 'x'; },
+    (s) => { s.match.options = null; },
+    (s) => { s.players[1].id = s.players[0].id; },
+  ]) {
+    const ctx = seated();
+    const state = JSON.parse(JSON.stringify(makeMatch(7)));
+    corrupt(state);
+    const r = ctx.room.start({ token: ctx.ta, state });
+    assert.equal(r.code, 'bad_state', String(corrupt));
+    assert.equal(ctx.room.started, false);
+  }
+  const ok = seated();
+  assert.ok(ok.room.start({ token: ok.ta, state: makeMatch(7) }).ok, 'control: the uncorrupted match starts');
+});

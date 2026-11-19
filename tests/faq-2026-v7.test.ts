@@ -153,6 +153,27 @@ test('BB-FAQ-010: Brawler re-rolls once per activation: declined on the first Bl
 
 // ── Grab and Sidestep (BB-FAQ-011, 012) ──────────────────────────────────────
 const blitz = (id: string, t: string): PlayerActionInput => ({ kind: 'playerAction', playerId: id, action: 'blitz', path: [], blitzTarget: t, blockTarget: t } as PlayerActionInput);
+test('Brawler is unavailable on both Blocks of a Frenzy Blitz', () => {
+  const s = brawlScene();
+  const r = runScripted(s, blitz('A1', 'B1'), [2, 3, 2, 3], (req) => {
+    assert.ok(!req.options.some((o) => o.id === 'brawler'));
+    if (req.type === 'blockDie') return 'push';
+    return req.options[0].id;
+  });
+  assert.equal(r.status, 'completed');
+  assert.match(texts(r), /must Block again/);
+});
+
+test('using Stand Firm against a push still leaves a standing target for the mandatory second Frenzy Block', () => {
+  const s = brawlScene();
+  p(s, 'B1').skills.push({ id: 'standFirm' });
+  const r = runScripted(s, block('A1', 'B1'), [3, 3, 3, 3], answer({ standFirm: 'yes' }));
+  assert.equal(r.status, 'completed');
+  assert.match(texts(r), /must Block again/);
+  assert.deepEqual(p(r.state, 'A1').pos, c(10, 7));
+  assert.deepEqual(p(r.state, 'B1').pos, c(11, 7));
+});
+
 function skillsAsked(s: ReturnType<Pos['start']>, input: PlayerActionInput, faces: number[], grabAnswer = 'yes', pushTo?: string) {
   const skills: Array<string> = [];
   const choose: Chooser = (req) => {
@@ -309,6 +330,24 @@ test('BB-FAQ-016: a Steady Footing 6 after a failed Dodge / Rush / Jump keeps th
   assert.equal(jump.state.turn.active, 'A');
 });
 
+test('Steady Footing can be declined without rolling, while parity revision 2 still rolls automatically', () => {
+  const input = mv('A1', [[9, 7]]);
+  const s = sfScene({ marker: true });
+  const declined = runScripted(s, input, [1, 2, 2], (req) => {
+    assert.equal(req.context?.skill, 'steadyFooting');
+    assert.equal(req.team, 'A');
+    return 'no';
+  });
+  assert.equal(p(declined.state, 'A1').stance, 'prone');
+  assert.equal(declined.state.turn.active, 'B');
+  assert.ok(!declined.state.log[declined.state.log.length - 1].events.some((e) => e.type === 'roll' && e.rule?.title === 'Steady Footing'));
+
+  s.options.ffbParity = 2;
+  const legacy = runScripted(s, input, [1, 6]);
+  assert.equal(p(legacy.state, 'A1').stance, 'standing');
+  assert.equal(legacy.state.turn.active, 'A');
+});
+
 // ── Team Mascot + Team Captain (BB-FAQ-017) ──────────────────────────────────
 test('BB-FAQ-017: after a successful Mascot 4+ the Captain may make it free; every later use needs a new 4+ (and may be ineffective)', () => {
   const b = new Pos({ rerollsA: 0 });
@@ -369,10 +408,10 @@ function snot(kind: 'league' | 'tournament'): TeamDef {
   return t;
 }
 const insigIssues = (t: TeamDef) => validateTeamDef(t).filter((i) => /Insignificant/.test(i.text));
-test('BB-FAQ-019: the Insignificant limit is a warning for a fresh League draft, silent once the League team has evolved, still an error in tournaments', () => {
+test('BB-FAQ-019: Insignificant is enforced in an initial draft, with the FAQ exception for evolved League teams', () => {
   const fresh = insigIssues(snot('league'));
   assert.equal(fresh.length, 1);
-  assert.equal(fresh[0].level, 'warning');
+  assert.equal(fresh[0].level, 'error');
   const evolved = snot('league');
   evolved.players[0].spp = 6;
   assert.equal(insigIssues(evolved).length, 0, 'spp > 0 means the team has played');

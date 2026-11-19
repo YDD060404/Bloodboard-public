@@ -7,7 +7,7 @@
  *     (Solid Defence / Quick Snap / Charge! pause for the coach: 'solidDefence',
  *      'quickSnap', or normal activations followed by 'endCharge')
  *   → Turns ('play') until a Touchdown or the end of the half
- *   → 'nextDrive': End of Drive sequence (p.82-83) → next Drive, half-time or full time.
+ *   → 'nextDrive': End of Drive sequence (p.82-83) → next Drive, half-time, extra time or full time.
  */
 import { adjacent, add, D8_DIRS, eq, fmt, inBounds, isWideZone, neighbours } from './board';
 import { catchAttempt, kickDivingCatch, scatterPath } from './ball';
@@ -16,8 +16,9 @@ import { ActionStop, Ctx, IllegalAction } from './context';
 import { newGame, playerFromPosition, validatePosition } from './setup';
 import { ROSTER_BY_ID } from './rosters';
 import { SKILL_BY_ID } from './skills';
-import { cloneState, findPlayer, getPlayer, hasSkill, isOpen, label, other, pitchPlayers, playerAt } from './state';
-import { teamLeague, teamSkillPoints, teamSpecialRules, validateTeamDef, type TeamDef } from './teams';
+import { cloneState, ffbParity, findPlayer, getPlayer, hasSkill, isOpen, label, other, pitchPlayers, playerAt } from './state';
+import { teamLeague, teamSkillPoints, teamSpecialRules, teamShapeErrors, validateTeamDef, type TeamDef } from './teams';
+import { validateState } from './serialize';
 import { INDUCE_RULE, induceLeft, induced, spendInduce } from './inducements';
 import { PRAYER_RULE, rollPrayers, throwARockReason } from './prayers';
 import { askHangover, askYouDope, rollDesperate, youDopeEndOfDrive } from './desperate';
@@ -41,6 +42,8 @@ export const MATCH_RULES = {
   touchback: { page: 49, title: 'Touchbacks' },
   endOfDrive: { page: 82, title: 'The End of a Drive' },
   restart: { page: 83, title: 'Restarting / Ending the Game' },
+  extraTime: { page: 83, title: 'Extra Time' },
+  penalties: { page: 83, title: 'Penalty Shoot-out' },
   argue: { page: 69, title: 'Argue the Call' },
   bribe: { page: 144, title: 'Bribes' },
   apothecary: { page: 68, title: 'Apothecaries' },
@@ -233,6 +236,8 @@ export function mirrorTeamCopy(def: TeamDef): TeamDef {
 
 export function createMatch(kind: MatchKind, a: TeamDef, b: TeamDef, options: MatchOptions, seed?: number): CreateMatchResult {
   const errors: string[] = [];
+  const shape = [...teamShapeErrors(a).map((e) => `${a?.name ?? 'Team 1'}: ${e}`), ...teamShapeErrors(b).map((e) => `${b?.name ?? 'Team 2'}: ${e}`)];
+  if (shape.length) return { ok: false, errors: shape };
   // V5.5: the same saved team on both sides — Player 2 plays an independent copy (no "choose two different teams").
   const mirror = a.id === b.id;
   if (mirror) b = mirrorTeamCopy(b);
@@ -364,6 +369,9 @@ export function createMatch(kind: MatchKind, a: TeamDef, b: TeamDef, options: Ma
   for (const [t, def] of [['A', a], ['B', b]] as Array<[TeamId, TeamDef]>) if (def.preMatch) pre[t] = { ...def.preMatch };
   if (Object.keys(pre).length) s.match.preMatch = pre;
   if (a.allStar || b.allStar) s.match.allStar = { A: a.allStar ? { ...a.allStar } : null, B: b.allStar ? { ...b.allStar } : null };
+  // Fail closed: never hand out a match that could not be saved and loaded again.
+  const invalid = validateState(JSON.parse(JSON.stringify(s)));
+  if (invalid.length) return { ok: false, errors: invalid.map((e) => `The match could not be created from these teams: ${e}`) };
   return { ok: true, errors: [], state: s };
 }
 
@@ -437,7 +445,7 @@ function coachChange(ctx: Ctx, team: TeamId, coach: CoachRef | null): void {
     const c: CoachRef = { ai: coach.ai };
     if (coach.name) c.name = String(coach.name).slice(0, 100);
     if (coach.version) c.version = String(coach.version).slice(0, 30);
-    if (coach.takeover) c.takeover = { mode: coach.takeover.mode, half: (s.match!.half === 2 ? 2 : 1), turn: s.teams[team].turn, since: id };
+    if (coach.takeover) c.takeover = { mode: coach.takeover.mode, half: s.match!.half, turn: s.teams[team].turn, since: id };
     coaches[team] = c;
   } else delete coaches[team];
   s.match!.options = { ...o, coaches };
@@ -790,17 +798,7 @@ function pregame(ctx: Ctx): void {
     if (a !== b) winner = a > b ? 'A' : 'B';
   }
   const w = winner ?? 'A';
-  const choice = ctx.ask({
-    type: 'kickOrReceive',
-    team: w,
-    prompt: `${s.teams[w].name} won the roll-off. Kick (defence) or receive (offence)?`,
-    options: [
-      { id: 'receive', label: 'Receive the ball' },
-      { id: 'kick', label: 'Kick off' },
-    ],
-    rule: MATCH_RULES.kicking,
-  });
-  m.kicking = choice === 'kick' ? w : other(w);
+  m.kicking = chooseKickingTeam(ctx, w, MATCH_RULES.kicking);
   m.receivedFirst = other(m.kicking);
   m.half = 1;
   s.turn.half = 1;
@@ -811,6 +809,20 @@ function pregame(ctx: Ctx): void {
   s.turn.active = m.kicking;
   s.phase = 'driveSetup';
   ctx.emit('note', `${s.teams[m.kicking].name} kick off; ${s.teams[m.receivedFirst].name} receive. Set up, starting with the kicking team (p.47).`, MATCH_RULES.setup);
+}
+
+function chooseKickingTeam(ctx: Ctx, winner: TeamId, rule: typeof MATCH_RULES.kicking): TeamId {
+  const choice = ctx.ask({
+    type: 'kickOrReceive',
+    team: winner,
+    prompt: `${ctx.s.teams[winner].name} won the roll-off. Kick (defence) or receive (offence)?`,
+    options: [
+      { id: 'receive', label: 'Receive the ball' },
+      { id: 'kick', label: 'Kick off' },
+    ],
+    rule,
+  });
+  return choice === 'kick' ? winner : other(winner);
 }
 
 function setupTeam(ctx: Ctx, team: TeamId, positions: Record<string, Coord | null>): void {
@@ -879,12 +891,12 @@ function dwarfenWisdom(ctx: Ctx, positions: Record<string, Coord>): void {
   afterSetups(ctx);
 }
 
-/** Throw a Rock (Prayer to Nuffle 14, p.143): a random opposition player on the pitch; D6 4+ Knocked Down. */
+/** Throw a Rock (Prayer to Nuffle 14, p.143): a random Standing opposition player on the pitch; D6 4+ Knocked Down. */
 function throwARock(ctx: Ctx, team: TeamId): void {
   const s = ctx.s;
   spendInduce(s, team, 'throwARock');
-  s.turn.betweenTurns = false;
-  const opp = pitchPlayers(s, other(team)).sort((a, b) => a.number - b.number);
+  // The gap between Turns stays open (the other team, or this team's Wizard, may still act in it).
+  const opp = pitchPlayers(s, other(team)).filter((p) => p.stance === 'standing').sort((a, b) => a.number - b.number);
   const pick = opp.length === 1 ? 1 : ctx.roll({ dice: [opp.length], interpret: ([n]) => n, by: team }).value;
   const p = opp[pick - 1];
   const r = ctx.roll({ dice: [6], interpret: ([n]) => (n >= 4 ? 'S' : 'F'), cacheKey: 'rock4', by: team, judge: (v) => (v === 'S' ? 1 : -1) });
@@ -1000,8 +1012,8 @@ function kickoff(ctx: Ctx, kickerId: string, target: Coord, useKick: boolean): v
   for (const p of s.players) if (p.location === 'pitch') p.inDrive = true;
   // Who played in the match (MVP nominees, p.96).
   m.played = [...new Set([...(m.played ?? []), ...s.players.filter((p) => p.location === 'pitch').map((p) => p.id)])];
-  // Start of a half (its first Drive: no Turn played yet): Leader Re-rolls (p.130).
-  if (s.teams.A.turn === 0 && s.teams.B.turn === 0) {
+  // Extra time carries unused resources from the second half (p.83, FFB StateMechanic).
+  if (m.half < 3 && s.teams.A.turn === 0 && s.teams.B.turn === 0) {
     for (const t of ['A', 'B'] as TeamId[]) {
       const leaders = pitchPlayers(s, t).filter((p) => hasSkill(p, 'leader'));
       s.teams[t].leaderReroll = leaders.length > 0;
@@ -1255,17 +1267,15 @@ function landKick(ctx: Ctx): void {
   } else {
     const p = playerAt(s, L);
     s.ball = { kind: 'ground', pos: { ...L } };
-    if (p) {
+    const dive = !p || ffbParity(s, 4) ? kickDivingCatch(ctx, L, receiving, (square) => kickLands(kicking, square)) : undefined;
+    if (dive) {
+      if (!dive.caught) kickBounce(ctx, dive.from, 0);
+    } else if (p) {
       ctx.emit('ball', `The ball comes down on ${label(p)} in ${fmt(L)}.`, MATCH_RULES.touchback);
       if (!catchAttempt(ctx, p, 'kick')) kickBounce(ctx, L, 0);
     } else {
-      // Diving Catch (p.127): a Standing player with the Skill next to the empty landing square may try to Catch it.
-      const dc = kickDivingCatch(ctx, L, receiving);
-      if (dc === 'failed') kickBounce(ctx, L, 0);
-      else if (dc === 'none') {
-        ctx.emit('ball', `The ball lands in ${fmt(L)} and bounces.`, MATCH_RULES.touchback);
-        kickBounce(ctx, L, 0);
-      }
+      ctx.emit('ball', `The ball lands in ${fmt(L)} and bounces.`, MATCH_RULES.touchback);
+      kickBounce(ctx, L, 0);
     }
   }
   m.kick = undefined;
@@ -1415,11 +1425,15 @@ function nextDrive(ctx: Ctx): void {
       }
       kicking = m.receivedFirst ? m.receivedFirst : other(kicking);
       ctx.emit('turn', `Half-time. Team Re-rolls are replenished. ${s.teams[kicking].name} kick off the second half (p.83).`, MATCH_RULES.restart);
+    } else if (m.half === 2 && m.options.overtime && s.teams.A.score === s.teams.B.score) {
+      const rule = MATCH_RULES.extraTime;
+      ctx.emit('turn', `Extra time: ${rulesFor(s).turnsPerHalf} Turns per team. Unused Team Re-rolls carry over.`, rule);
+      const winner = decisiveRollOff(ctx, 'Extra-time kick-off roll-off', rule);
+      kicking = chooseKickingTeam(ctx, winner, rule);
+      m.half = s.turn.half = 3;
+      s.teams.A.turn = s.teams.B.turn = 0;
     } else {
-      const score = { A: s.teams.A.score, B: s.teams.B.score };
-      m.result = { winner: score.A === score.B ? null : score.A > score.B ? 'A' : 'B', score };
-      s.phase = 'fullTime';
-      ctx.emit('turn', `Full time: ${s.teams.A.name} ${score.A} – ${score.B} ${s.teams.B.name}${m.result.winner ? ` — ${s.teams[m.result.winner].name} win` : ' — a draw'}.`, MATCH_RULES.restart);
+      finishMatch(ctx);
       return;
     }
   }
@@ -1445,6 +1459,36 @@ function nextDrive(ctx: Ctx): void {
   ctx.emit('note', `Drive ${m.drive}: ${s.teams[kicking].name} kick off. Set up, starting with the kicking team (p.47).`, MATCH_RULES.setup);
 }
 
+/** Roll a D6 per coach until the pair has a winner. Ties replace both dice. */
+function decisiveRollOff(ctx: Ctx, name: string, rule: typeof MATCH_RULES.kicking): TeamId {
+  const { A, B } = ctx.s.teams;
+  for (;;) {
+    const a = d(ctx, 6);
+    const b = d(ctx, 6);
+    ctx.emit('roll', `${name}: ${A.name} ${a}, ${B.name} ${b}${a === b ? ' — tie, roll again' : ''}.`, rule);
+    if (a !== b) return a > b ? 'A' : 'B';
+  }
+}
+
+function finishMatch(ctx: Ctx): void {
+  const s = ctx.s;
+  const m = s.match!;
+  const score = { A: s.teams.A.score, B: s.teams.B.score };
+  let winner: TeamId | null = score.A === score.B ? null : score.A > score.B ? 'A' : 'B';
+  let penalties: Record<TeamId, number> | undefined;
+  if (m.half === 3 && winner === null) {
+    const rule = MATCH_RULES.penalties;
+    ctx.emit('turn', 'Extra time ends level. Five penalty roll-offs decide the match.', rule);
+    penalties = { A: 0, B: 0 };
+    for (let n = 1; n <= 5; n++) penalties[decisiveRollOff(ctx, `Penalty roll-off ${n}`, rule)]++;
+    winner = penalties.A > penalties.B ? 'A' : 'B';
+  }
+  m.result = { winner, score, ...(penalties ? { penalties } : {}) };
+  s.phase = 'fullTime';
+  const penaltyScore = penalties ? ` (penalties ${penalties.A} – ${penalties.B})` : '';
+  ctx.emit('turn', `Full time: ${s.teams.A.name} ${score.A} – ${score.B} ${s.teams.B.name}${penaltyScore}${winner ? ` — ${s.teams[winner].name} win` : ' — a draw'}.`, MATCH_RULES.restart);
+}
+
 function endOfDrive(ctx: Ctx): void {
   const s = ctx.s;
   const m = s.match!;
@@ -1452,7 +1496,10 @@ function endOfDrive(ctx: Ctx): void {
   ctx.emit('turn', 'End of the Drive.', rule);
   // 1. Secret Weapons
   for (const p of s.players) {
-    if (!p.inDrive || !hasSkill(p, 'secretWeapon') || p.location === 'sentOff') continue;
+    // A Frog still carries the player's Secret Weapon (FFB b53c682 bb2025 StepEndTurn.markPlayedAndSecretWeapons checks the
+    // ZappedPlayer's original player).
+    const sw = hasSkill(p, 'secretWeapon') || (ffbParity(s) && !!p.frog?.skills.some((k) => k.id === 'secretWeapon'));
+    if (!p.inDrive || !sw || p.location === 'sentOff') continue;
     // Kreek Rustgouger's I'll Be Back (p.204): the first time he would be Sent-off for his Secret Weapon, he stays (no Argue the Call).
     if (starReady(s, p, 'kreek')) {
       spendStar(ctx, p, `${label(p)} would be Sent-off (Secret Weapon) but stays in the game this time.`);
@@ -1538,8 +1585,11 @@ function endOfDrive(ctx: Ctx): void {
     const kegs = induced(s, p.team, 'blitzersBestKeg');
     const bug = induced(s, p.team, 'josefBugman') ? 1 : 0;
     const tot = n + kegs + bug;
-    if (tot >= 4) p.location = 'reserves';
-    ctx.emit('roll', `Recover ${label(p)}: ${n}${kegs ? ` +${kegs} Blitzer's Best Keg${kegs > 1 ? 's' : ''}` : ''}${bug ? " +1 Bugman's XXXXXX" : ''}${kegs || bug ? ` = ${tot}` : ''} — ${tot >= 4 ? 'recovers (Reserves Box)' : 'stays Knocked-out'}.`, rule, { playerId: p.id });
+    // FFB b53c682 DiceInterpreter.isRecoveringFromKnockout (bb2025 StepEndTurn.recoverKnockout): roll > 1 && roll + bonus > 3
+    // — a natural 1 never recovers, whatever the Kegs / Bugman's bonus (games saved earlier: total 4+ only).
+    const ok = tot >= 4 && (n > 1 || !ffbParity(s));
+    if (ok) p.location = 'reserves';
+    ctx.emit('roll', `Recover ${label(p)}: ${n}${kegs ? ` +${kegs} Blitzer's Best Keg${kegs > 1 ? 's' : ''}` : ''}${bug ? " +1 Bugman's XXXXXX" : ''}${kegs || bug ? ` = ${tot}` : ''} — ${ok ? 'recovers (Reserves Box)' : n === 1 && tot >= 4 ? 'a natural 1: stays Knocked-out' : 'stays Knocked-out'}.`, rule, { playerId: p.id });
   }
   // 4. The Drive ends: expire Drive effects, clear the pitch.
   // Zap! (p.149): Frogs are the players again — before the Drive's other changes are undone.

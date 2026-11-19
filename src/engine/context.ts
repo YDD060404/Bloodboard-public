@@ -1,4 +1,5 @@
 import { allFaces, blockFace, DIFFICULTY_TILT, type DiceSource, type RollResult, type RollSpec } from './dice';
+import { expireChomped } from './state';
 import type { BoardSnap, DecisionRecord, DecisionRequest, DiceRecord, GameEvent, GameState, RuleRef, TeamId } from './types';
 
 /** Assumptions used to answer decisions when the engine explores outcomes. */
@@ -34,6 +35,9 @@ export class IllegalAction extends Error {}
 export interface Mod {
   label: string;
   value: number;
+  /** An optional skill modifier. The tested player's coach controls it by default. */
+  optionalSkill?: string;
+  optionalTeam?: TeamId;
 }
 
 export interface StepRecord {
@@ -100,6 +104,9 @@ export class Ctx {
   private pendingDice: DiceRecord[] = [];
 
   emit(type: GameEvent['type'], text: string, rule?: RuleRef, data?: Record<string, unknown>): void {
+    // A square can be left and re-entered during one input. Expire Chomp as
+    // soon as a movement, injury or status change is reported.
+    if (type === 'move' || type === 'push' || type === 'injury' || type === 'status' || type === 'note' || type === 'turnover') expireChomped(this.s);
     const e: GameEvent = { type, text };
     if (rule) e.rule = rule;
     if (data) e.data = data;

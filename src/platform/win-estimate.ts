@@ -86,7 +86,8 @@ export class WinEstimator {
 
   private record(s: GameState) {
     const a = s.teams.A.score, b = s.teams.B.score;
-    this.tallies[a > b ? 'A' : a < b ? 'B' : 'draw']++; this.margins.push(a - b);
+    this.tallies[s.match?.result?.winner ?? (a > b ? 'A' : a < b ? 'B' : 'draw')]++;
+    this.margins.push(a - b);
     this.cur = null; this.done++;
   }
 

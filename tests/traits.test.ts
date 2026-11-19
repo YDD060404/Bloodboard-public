@@ -130,6 +130,7 @@ test('Bloodlust: no bite → Turnover, the player is Distracted and drops the ba
 test('Bloodlust (V5.5): no Thrall can be reached any more → the Turnover is resolved after the move and the Turn passes (no extra step)', () => {
   // No Thrall on the pitch at all.
   const s = vampire((b) => b.give(p(b.s, 'A1')), null).start();
+  s.options.ffbParity = 3;
   const r = runScripted(s, move('A1', [[11, 7]]), [1, 7], answer({}));
   assert.notEqual(r.status, 'illegal', r.error);
   assert.deepEqual(p(r.state, 'A1').pos, c(11, 7), 'the planned move is made first');
@@ -139,8 +140,20 @@ test('Bloodlust (V5.5): no Thrall can be reached any more → the Turnover is re
   assert.equal(r.state.ball.kind, 'ground', 'the ball is dropped');
   // A Thrall too far away to reach with the movement left (MA 6: 1 used, 5 + 2 Rushes left) — the same.
   const s2 = vampire(undefined, [22, 12]).start();
+  s2.options.ffbParity = 3;
   const r2 = runScripted(s2, move('A1', [[11, 7]]), [1], answer({}));
   assert.equal(r2.state.turn.active, 'B', texts(r2));
+});
+
+test('a hungry player can finish a split Move before the bite is resolved (p.125)', () => {
+  const s = vampire(undefined, null).start();
+  const first = runScripted(s, move('A1', [[11, 7]]), [1], answer({}));
+  assert.equal(first.state.turn.activation?.bloodlust, 'hungry');
+  const second = runScripted(first.state, move('A1', [[12, 7]]), [], answer({}));
+  assert.deepEqual(p(second.state, 'A1').pos, c(12, 7));
+  assert.equal(second.state.turn.active, 'A');
+  const end = runScripted(second.state, { kind: 'endActivation' }, [], answer({}));
+  assert.equal(end.state.turn.active, 'B');
 });
 
 test('Bloodlust (V5.5): a failed roll is not an immediate Turnover while a Thrall can still be reached — the player keeps moving and bites', () => {
@@ -198,6 +211,7 @@ test('Bloodlust (V5.5, the reported match log): a declared Block, a natural 1 fa
   assert.equal(r3.state.turn.active, 'A');
   // No Thrall on the pitch: after "Change to a Move Action" there is nothing left to do — Turnover now, the Turn passes.
   const s2 = vampire((b) => b.add('B', 'orc', 'lineman', c(11, 7), { id: 'B2' }), null).start();
+  s2.options.ffbParity = 3;
   const r4 = runScripted(s2, blockB2, [1], answer({ bloodlust: 'move' }));
   assert.notEqual(r4.status, 'illegal', r4.error);
   assert.equal(r4.state.turn.active, 'B', texts(r4));
@@ -248,6 +262,7 @@ test('Bloodlust: a Hand-off needs a bite first; without a Thrall next to him the
   const keepThen = (bite: string): Chooser => (req) => (req.type === 'bloodlust' ? (req.options.some((o) => o.id === 'keep') ? 'keep' : bite) : req.options[0].id);
   // V5.5: no Thrall on the pitch at all — the Hand-off can never be made, so the Bloodlust Turnover is resolved at
   // once (the ball is dropped: bounce D8 7) and the Turn passes; no illegal input, no extra step.
+  s.options.ffbParity = 3;
   const r = runScripted(s, { ...move('A1', [[11, 7]], 'handoff'), handoffTarget: 'R' }, [1, 7], keepThen('none'));
   assert.notEqual(r.status, 'illegal', r.error);
   assert.match(texts(r), /the Hand-off is not made/);

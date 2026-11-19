@@ -5,6 +5,8 @@ import { decide, execute } from './engine';
 import { newGame, newTeam } from './setup';
 import { SKILL_BY_ID } from './skills';
 import type { GameState, GameEvent, LogEntry, TeamId, Player } from './types';
+import { inputShapeReason } from './inputShape';
+import { validateState } from './serialize';
 
 export type ReplayGrade =
   | 'replayable' // initial state stored in the file and the recorded log reproduces exactly
@@ -106,8 +108,26 @@ function undoPregamePrayers(s: GameState, first: LogEntry): void {
 
 export interface StepResult { state: GameState; ok: boolean; error?: string; /** The events of this execution WITH their board snapshots (the log copies drop them); for animation only. */ events?: GameEvent[] }
 
+const OUTCOMES = ['completed', 'turnover', 'touchdown', 'stopped'];
+/**
+ * Why a recorded log entry cannot be replayed as written (files are outside data): an input that fails the input shape
+ * check, decisions that are not a list of {requestId, optionId}, events that are not a list, or an unknown outcome.
+ */
+export function logEntryReason(entry: unknown): string | null {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return 'the log entry is not an object';
+  const e = entry as Record<string, unknown>;
+  const why = inputShapeReason(e.input);
+  if (why) return `the recorded input is malformed (${why})`;
+  if (!Array.isArray(e.decisions) || !e.decisions.every((d) => !!d && typeof d === 'object' && typeof (d as Record<string, unknown>).requestId === 'string' && typeof (d as Record<string, unknown>).optionId === 'string')) return 'the recorded decisions are malformed';
+  if (!Array.isArray(e.events)) return 'the recorded events are malformed';
+  if (!OUTCOMES.includes(e.outcome as string)) return 'the recorded outcome is malformed';
+  return null;
+}
+
 /** Apply one recorded log entry (its input and, in order, its recorded decisions) with the authoritative engine. */
 export function applyEntry(prev: GameState, entry: LogEntry): StepResult {
+  const bad = logEntryReason(entry);
+  if (bad) return { state: prev, ok: false, error: bad };
   let out = execute(prev, clone(entry.input) as never, entry.plan);
   if (out.status === 'illegal') return { state: prev, ok: false, error: (out as { error?: string }).error ?? 'illegal' };
   let k = 0;
@@ -127,6 +147,9 @@ const evKey = (e: LogEntry) => JSON.stringify([e.input, e.decisions.map((d) => [
  * with the file. Returns the index of the first difference, or null when everything reproduces.
  */
 export function verifyLog(initial: GameState, log: LogEntry[]): { ok: boolean; at?: number; error?: string; final?: GameState } {
+  const invalid = validateState(initial);
+  if (invalid.length) return { ok: false, at: 0, error: `the initial state is not valid (${invalid.slice(0, 3).join('; ')})` };
+  if (!Array.isArray(log)) return { ok: false, at: 0, error: 'the recorded log is not a list' };
   let s = clone(initial);
   for (let i = 0; i < log.length; i++) {
     const r = applyEntry(s, log[i]);

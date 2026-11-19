@@ -62,3 +62,36 @@ test('Wrestle by a blocker holding the ball: Placed Prone with the ball is a Tur
   assert.equal(r.status, 'turnover', r.error);
   assert.equal(r.state.turn.active, 'B');
 });
+
+test('Wrestle places both players prone before the ball can bounce onto either player', () => {
+  const s = position('attacker', true);
+  p(s, 'ATT').skills.push({ id: 'steadyFooting' });
+  p(s, 'DEF').skills.push({ id: 'steadyFooting' });
+  const r = runScripted(s, block('ATT', 'DEF'), [2, 5, 5], (req) => {
+    assert.equal(req.type, 'wrestle', 'Steady Footing cannot stop a Placed Prone result');
+    return 'yes';
+  });
+  assert.equal(r.status, 'turnover', r.error);
+  assert.equal(p(r.state, 'ATT').stance, 'prone');
+  assert.equal(p(r.state, 'DEF').stance, 'prone');
+  assert.deepEqual(r.state.ball, { kind: 'ground', pos: c(12, 7) });
+  assert.ok(!r.events.some((e) => e.type === 'roll' && /Catch/.test(e.text)));
+});
+
+test('both coaches can independently decline Block on Both Down (p.124)', () => {
+  const s = position('attacker');
+  p(s, 'ATT').skills = [{ id: 'block' }];
+  p(s, 'DEF').skills = [{ id: 'block' }];
+  for (const decline of ['A', 'B'] as const) {
+    const asked: string[] = [];
+    const r = runScripted(s, block('ATT', 'DEF'), [2, 2, 2], (req) => {
+      assert.equal(req.context?.skill, 'block');
+      asked.push(req.team);
+      return req.team === decline ? 'no' : 'yes';
+    });
+    assert.deepEqual(asked, ['A', 'B']);
+    assert.equal(p(r.state, 'ATT').stance, decline === 'A' ? 'prone' : 'standing');
+    assert.equal(p(r.state, 'DEF').stance, decline === 'B' ? 'prone' : 'standing');
+    assert.equal(r.state.turn.active, decline === 'A' ? 'B' : 'A');
+  }
+});

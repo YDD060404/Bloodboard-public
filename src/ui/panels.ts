@@ -64,7 +64,7 @@ export function renderScoreboard(app: App): HTMLElement {
                   ? h('span', { class: 'pill gold' }, 'Full time')
                   : g.match?.pendingPhase?.type === 'charge'
                     ? h('span', { class: 'pill live' }, `${g.teams[g.turn.active].name}: Charge!`)
-                    : h('span', { class: 'pill live' }, `${g.teams[g.turn.active].name} Turn ${g.teams[g.turn.active].turn}${g.match ? ` · half ${g.match.half}` : ''}`);
+                    : h('span', { class: 'pill live' }, `${g.teams[g.turn.active].name} Turn ${g.teams[g.turn.active].turn}${g.match ? g.match.half === 3 ? ' · extra time' : ` · half ${g.match.half}` : ''}`);
   return h(
     'div',
     { class: 'scoreboard' },
@@ -452,7 +452,7 @@ export function draftSkillControls(app: App): HTMLElement | null {
       ` ★ ${info.name} at the start of this activation${why ? ` — ${why}` : ` (${info.summary})`}`,
     );
   }
-  if (d.action === 'move' && E.canUse(p, 'fumblerooski') && !E.gated('fumblerooski') && app.game.ball.kind === 'held' && app.game.ball.playerId === p.id && p.pos) {
+  if (d.action === 'move' && E.canUse(p, 'fumblerooski') && !E.gated('fumblerooski') && !(E.ffbParity(app.game, 4) && E.hasSkill(p, 'myBall')) && app.game.ball.kind === 'held' && app.game.ball.playerId === p.id && p.pos) {
     return h(
       'label',
       { class: 'small check', id: 'fumblerooski' },

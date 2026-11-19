@@ -19,16 +19,15 @@ import { adjacent, add, eq, facingDirection, fmt, FACING_LABEL, inBounds, neighb
 import { ballArrives, bounce, catchMods, checkTouchdown, scatter, throwIn } from './ball';
 import { performBlock, pushAway } from './block';
 import { ActionStop, Ctx, IllegalAction } from './context';
-import { clampD6, d6Success } from './dice';
 import { armourAndInjury, crowdInjury, goDown, injuryRoll, moveOffPitch, oldPro, type ModSource } from './injury';
 import { askStar, sneakyPair, spendStar, STAR_BY_ID, starReady, starRuleRef } from './stars';
 import { maxRushes } from './move';
-import { interceptAttempt, interceptors, passInfo } from './pass';
+import { interceptAttempt, interceptors, passInfo, passOutcome, useSafePass } from './pass';
 import { foulAppearance, targetReactions } from './reactions';
-import { rollTest } from './roll';
+import { lonerValue, mascotAvailable, mascotCaptainFree, mascotCheck, proAvailable, rollTest, teamRerollsAvailable, useTeamReroll } from './roll';
 import { R } from './rules';
-import { canUse, faq2026, hasBall, hasSkill, hasTackleZone, label, other, pitchPlayers, playerAt } from './state';
-import type { Activation, Coord, DecisionOption, Facing, GameState, Player, SpecialId } from './types';
+import { addChomp, canUse, faq2026, ffbParity, hasBall, hasSkill, hasTackleZone, label, other, pitchPlayers, playerAt } from './state';
+import type { Activation, Coord, DecisionOption, Facing, GameState, Player, RuleRef, SpecialId } from './types';
 
 export interface SpecialInfo {
   id: SpecialId;
@@ -143,7 +142,8 @@ export function performTargetedSpecial(ctx: Ctx, p: Player, target: Player, act:
     foulAppearance(ctx, p, target, act, info.name);
     targetReactions(ctx, p, target, { trickster: true });
   }
-  if (target.location !== 'pitch' || (downTarget ? target.stance === 'standing' : target.stance !== 'standing') || !target.pos || !adjacent(target.pos, p.pos)) {
+  if ((ffbParity(ctx.s, 5) && (!hasTackleZone(p) || !p.pos)) ||
+      target.location !== 'pitch' || (downTarget ? target.stance === 'standing' : target.stance !== 'standing') || !target.pos || !adjacent(target.pos, p.pos)) {
     ctx.emit('note', `${label(target)} is no longer a Standing player next to ${label(p)}: ${info.name} has no effect.`, rl);
     act.over = true;
     return;
@@ -198,6 +198,10 @@ export function performTargetedSpecial(ctx: Ctx, p: Player, target: Player, act:
         outcomeKey: `bf${big ? 1 : 0}`,
         isSuccess: (o) => o === 'kd' || o === 'prone',
         teamReroll: true,
+        // A partial success can be re-rolled before applying the result (p.33).
+        keepSuccessfulOutcome: ffbParity(ctx.s, 6)
+          ? (o) => o === 'prone' ? 'Keep the result (opponent is Placed Prone)' : undefined
+          : undefined,
         proAllowed: true,
         onFail: '1: the player is Knocked Down; 2-3: nothing happens',
         at: target.pos,
@@ -220,7 +224,7 @@ export function performTargetedSpecial(ctx: Ctx, p: Player, target: Player, act:
     case 'monstrousMouth': {
       const r = rollTest(ctx, { kind: 'chomp', player: p, label: `${label(p)} Chomp`, target: 3, mods: [], rule: rl, teamReroll: true, proAllowed: true, onFail: 'nothing happens', at: target.pos });
       if (r.success) {
-        target.chompedBy = p.id;
+        addChomp(ctx.s, target, p.id);
         ctx.emit('status', `${label(target)} is Chomped: they cannot leave their square while ${label(p)} Marks them.`, rl, { playerId: target.id, chomped: true });
       } else ctx.emit('status', 'The jaws snap shut on nothing.', rl);
       if (!blitz) act.over = true;
@@ -262,21 +266,36 @@ export function performThrowBomb(ctx: Ctx, p: Player, target: Coord, hailMary: b
   act.ballActionDone = true;
   act.specialDone = true;
   act.over = true;
-  throwBomb(ctx, p, target, hailMary, 0);
+  let next: BombThrow | undefined = { player: p, target, hailMary };
+  for (let depth = 0; next; depth++) {
+    if (depth > 20 && (!ffbParity(ctx.s, 4) || ctx.mode === 'plan')) {
+      ctx.emit('note', ffbParity(ctx.s, 4) ? 'Bomb flight exceeds the preview limit.' : 'The bomb has been thrown back and forth long enough: it fizzles out.', BOMB_RULE);
+      break;
+    }
+    next = throwBomb(ctx, next.player, next.target, next.hailMary, depth);
+  }
 }
 
-function throwBomb(ctx: Ctx, p: Player, target: Coord, hailMary: boolean, depth: number): void {
+interface BombThrow {
+  player: Player;
+  target: Coord;
+  hailMary: boolean;
+}
+
+function throwBomb(ctx: Ctx, p: Player, target: Coord, hailMary: boolean, depth: number): BombThrow | undefined {
   const s = ctx.s;
-  if (depth > 20) {
-    ctx.emit('note', 'The bomb has been thrown back and forth long enough: it fizzles out.', BOMB_RULE);
-    return;
-  }
   const from = p.pos as Coord;
   const info = passInfo(ctx, p, from, target, hailMary);
   if (typeof info === 'string') throw new IllegalAction(info);
   ctx.emit('declare', `${label(p)} throws a bomb (${hailMary ? 'Hail Mary' : RANGE_LABEL[info.range]}) at ${fmt(target)}.`, BOMB_RULE, { from, target, bomb: true });
-  const pa = p.pa as number;
+  const pa = p.pa;
+  if (pa === null) {
+    ctx.emit('status', `${label(p)} has no Passing Ability (PA "-"): the rethrow is automatically Fumbled.`, BOMB_RULE);
+    explode(ctx, from, p);
+    return;
+  }
   const safePass = canUse(p, 'safePass');
+  const rev6 = ffbParity(s, 6);
   const res = rollTest(ctx, {
     kind: 'bomb',
     player: p,
@@ -284,13 +303,8 @@ function throwBomb(ctx: Ctx, p: Player, target: Coord, hailMary: boolean, depth:
     target: pa,
     mods: info.mods,
     rule: BOMB_RULE,
-    outcome: (n, m) => {
-      if (n === 1) return safePass ? 'safe' : 'fumble';
-      if (n !== 6 && clampD6(n + m) <= 1) return 'fumble';
-      if (d6Success(n, pa, m)) return hailMary ? 'inaccurate' : 'accurate';
-      return 'inaccurate';
-    },
-    outcomeKey: `bomb${pa}|${safePass}|${hailMary}`,
+    outcome: (n, m) => passOutcome(n, m, pa, safePass, hailMary, false, rev6),
+    outcomeKey: `bomb${pa}|${safePass}|${hailMary}|${rev6}`,
     isSuccess: (o) => o === (hailMary ? 'inaccurate' : 'accurate'),
     skillReroll: { id: 'pass', name: 'Pass', available: canUse(p, 'pass') },
     teamReroll: true,
@@ -298,22 +312,31 @@ function throwBomb(ctx: Ctx, p: Player, target: Coord, hailMary: boolean, depth:
     onFail: 'Inaccurate (Scatter 3) or Fumbled (explodes in the thrower\'s square)',
     at: target,
   });
-  if (res.outcome === 'safe') {
+  if (res.outcome === 'safe' && useSafePass(ctx, p)) {
     ctx.emit('status', `Safe Pass: the natural 1 is not a Fumble — ${label(p)} keeps hold of the bomb, which is not thrown and fizzles out (interpretation).`, { page: 135, title: 'Safe Pass' });
     return;
   }
-  if (res.outcome === 'fumble') {
+  if (res.outcome === 'fumble' || res.outcome === 'safe') {
     ctx.emit('status', `Fumbled bomb! It explodes in ${label(p)}'s square.`, BOMB_RULE);
     explode(ctx, from, p);
     return;
   }
   let landing: Coord | null = target;
   if (res.outcome === 'inaccurate') {
-    const sc = scatter(ctx, target, 3, 'Inaccurate bomb');
-    landing = 'land' in sc ? sc.land : null;
+    // Scatter in sequence at the table (p.34) and stop when the bomb reaches the crowd.
+    // The planner may group equivalent final positions without consuming match dice.
+    for (const count of rev6 && ctx.mode === 'execute' ? [1, 1, 1] : [3]) {
+      const sc = scatter(ctx, landing, count, 'Inaccurate bomb');
+      if ('off' in sc) {
+        landing = null;
+        break;
+      }
+      landing = sc.land;
+    }
   }
   if (!landing) {
-    ctx.emit('status', 'The bomb sails into the crowd and explodes harmlessly off the pitch (interpretation).', BOMB_RULE);
+    const text = 'The bomb sails into the crowd and explodes harmlessly off the pitch';
+    ctx.emit('status', rev6 ? `${text}.` : `${text} (interpretation).`, BOMB_RULE);
     return;
   }
   // Interception (as a Pass, p.71).
@@ -332,8 +355,7 @@ function throwBomb(ctx: Ctx, p: Player, target: Coord, hailMary: boolean, depth:
         const q = cands.find((c) => c.id === pick) as Player;
         if (interceptAttempt(ctx, q, res.outcome === 'accurate', 'the bomb', 'the bomb flies on')) {
           ctx.emit('status', `${label(q)} intercepts the bomb and must throw it at once!`, BOMB_RULE);
-          rethrow(ctx, q, depth + 1);
-          return;
+          return chooseBombRethrow(ctx, q);
         }
       }
     }
@@ -362,28 +384,30 @@ function throwBomb(ctx: Ctx, p: Player, target: Coord, hailMary: boolean, depth:
         return;
       }
       ctx.emit('status', `${label(occ)} catches the bomb and must throw it again at once!`, BOMB_RULE);
-      rethrow(ctx, occ, depth + 1);
-      return;
+      return chooseBombRethrow(ctx, occ);
     }
     ctx.emit('status', `${label(occ)} drops the bomb!`, BOMB_RULE);
   }
   explode(ctx, landing, p);
+  return undefined;
 }
 
-/** Squares a player who caught a bomb may throw it at (in range and next to or on a player), best first. */
-export function bombTargets(s: GameState, p: Player): Coord[] {
+/** Bomb target squares, with tactical targets first for the default decision. */
+export function bombTargets(s: GameState, p: Player, mode: 'tactical' | 'regular' | 'hailMary' = 'tactical'): Coord[] {
   const from = p.pos as Coord;
-  const scored: Array<{ c: Coord; v: number }> = [];
+  const tactical: Array<{ c: Coord; v: number }> = [];
+  const empty: Coord[] = [];
+  const players = pitchPlayers(s);
   const g = pitch();
   for (let x = 0; x < g.w; x++)
     for (let y = 0; y < g.h; y++) {
       const c = { x, y };
       if (eq(c, from)) continue;
-      const r = passRange(from, c);
+      const r = mode === 'hailMary' ? 'bomb' : passRange(from, c);
       if (!r || (s.weather === 'blizzard' && (r === 'long' || r === 'bomb'))) continue;
       let v = 0;
       let near = false;
-      for (const q of pitchPlayers(s)) {
+      for (const q of players) {
         if (!q.pos) continue;
         const d = Math.max(Math.abs(q.pos.x - x), Math.abs(q.pos.y - y));
         if (d > 1) continue;
@@ -391,32 +415,45 @@ export function bombTargets(s: GameState, p: Player): Coord[] {
         const w = d === 0 ? 1 : 0.5;
         v += q.team === p.team ? -2 * w : w;
       }
-      if (near) scored.push({ c, v });
+      if (near) tactical.push({ c, v });
+      else if (mode !== 'tactical') empty.push(c);
     }
-  scored.sort((a, b) => b.v - a.v || a.c.x - b.c.x || a.c.y - b.c.y);
-  return scored.map((x) => x.c);
+  tactical.sort((a, b) => b.v - a.v || a.c.x - b.c.x || a.c.y - b.c.y);
+  return [...tactical.map((x) => x.c), ...empty];
 }
 
-function rethrow(ctx: Ctx, q: Player, depth: number): void {
-  if (q.pa === null) {
+function chooseBombRethrow(ctx: Ctx, q: Player): BombThrow | undefined {
+  if (q.pa === null && !ffbParity(ctx.s, 6)) {
     ctx.emit('status', `${label(q)} has no Passing Ability (PA "-") and cannot throw the bomb: it explodes in their hands (interpretation).`, BOMB_RULE);
     explode(ctx, q.pos as Coord, q);
     return;
   }
-  const targets = bombTargets(ctx.s, q);
+  const allLegal = ffbParity(ctx.s, 4);
+  const targets = bombTargets(ctx.s, q, allLegal ? 'regular' : 'tactical');
   if (!targets.length) {
     explode(ctx, q.pos as Coord, q);
     return;
+  }
+  const options: DecisionOption[] = targets.map((c) => {
+    const occupant = playerAt(ctx.s, c);
+    return { id: `${c.x},${c.y}`, label: occupant ? `${fmt(c)} (${label(occupant)})` : fmt(c), square: c };
+  });
+  const hailMaryPrefix = 'hailMary:';
+  if (allLegal && canUse(q, 'hailMaryPass') && ctx.s.weather !== 'blizzard') {
+    for (const c of bombTargets(ctx.s, q, 'hailMary')) {
+      options.push({ id: `${hailMaryPrefix}${c.x},${c.y}`, label: `Hail Mary to ${fmt(c)}`, square: c });
+    }
   }
   const pick = ctx.ask({
     type: 'bombThrow',
     team: q.team,
     prompt: `${label(q)} must throw the bomb again at once. Choose the target square.`,
-    options: targets.map((c) => ({ id: `${c.x},${c.y}`, label: `${fmt(c)}${playerAt(ctx.s, c) ? ` (${label(playerAt(ctx.s, c) as Player)})` : ''}`, square: c })),
+    options,
     rule: BOMB_RULE,
   });
-  const [x, y] = pick.split(',').map(Number);
-  throwBomb(ctx, q, { x, y }, false, depth);
+  const hailMary = pick.startsWith(hailMaryPrefix);
+  const [x, y] = (hailMary ? pick.slice(hailMaryPrefix.length) : pick).split(',').map(Number);
+  return { player: q, target: { x, y }, hailMary };
 }
 
 /** A bomb explodes in `sq` (p.125). */
@@ -437,7 +474,7 @@ function explode(ctx: Ctx, sq: Coord, thrower: Player): void {
     if (q.location !== 'pitch') continue;
     const credit = q.team !== thrower.team ? vi(thrower) : undefined;
     if (q.stance === 'standing') goDown(ctx, q, { kind: 'knockedDown', reason: 'bomb blast', credit });
-    else armourAndInjury(ctx, q, { kind: 'knockedDown', reason: 'bomb blast', credit });
+    else armourAndInjury(ctx, q, { kind: 'knockedDown', reason: 'bomb blast', credit, directArmour: true });
   }
   checkTouchdown(ctx, false);
 }
@@ -447,6 +484,77 @@ function explode(ctx: Ctx, sq: Coord, thrower: Player): void {
 // ---------------------------------------------------------------------------
 
 export const PUNT_RULE = rule('punt');
+
+/** Resolve the optional re-roll of a single direction or distance die before the next roll. */
+export function rerollTemplateDie(ctx: Ctx, p: Player, action: 'punt' | 'swoop', flightRule: RuleRef, die: 'direction' | 'distance', initial: number, roll: () => number): number {
+  const punt = action === 'punt';
+  const kick = punt && canUse(p, 'kick');
+  const kickRule = { page: 130, title: 'Kick' };
+  const team = ctx.s.teams[p.team];
+  const loner = lonerValue(p);
+  const lonerLabel = loner ? ` — Loner ${loner}+ check` : '';
+  const rollLabel = `${flightRule.title} ${die}${die === 'direction' ? ' D6' : ''} ${initial}`;
+  for (;;) {
+    const options: DecisionOption[] = [{ id: 'keep', label: `Keep the ${die}` }];
+    if (kick) options.push({ id: 'reroll', label: `Re-roll the ${die} (Kick)` });
+    if (ffbParity(ctx.s, 4)) {
+      const available = teamRerollsAvailable(ctx, p);
+      if (available.team) options.push({ id: 'team', label: `Use a Team Re-roll (${team.rerolls} left)${lonerLabel}` });
+      if (available.leader) options.push({ id: 'leader', label: `Use the Leader Re-roll${lonerLabel}` });
+      if (mascotAvailable(ctx, p.team)) options.push({ id: 'mascot', label: `Use the Team Mascot's Team Re-roll (D6 4+ first)${lonerLabel}` });
+      // A swooping player makes these rolls during the thrower's activation.
+      if (punt && proAvailable(ctx, p)) options.push({ id: 'pro', label: 'Use Pro (needs 3+ to re-roll)' });
+    }
+    if (options.length === 1) return initial;
+    const onlyKick = kick && options.length === 2;
+    const choice = ctx.ask({
+      type: action,
+      team: p.team,
+      prompt: `${rollLabel}. Re-roll it${onlyKick ? ' (Kick)' : ''}?`,
+      options,
+      rule: onlyKick ? kickRule : R.rerolls,
+    });
+    if (choice === 'keep') return initial;
+    if (choice === 'reroll') {
+      const result = roll();
+      ctx.emit('roll', `Kick: ${die} re-rolled — D6 ${result}.`, kickRule);
+      return result;
+    }
+    if (choice === 'pro') {
+      ctx.s.turn.activation!.proUsed = true;
+      const rule = { page: 133, title: 'Pro' };
+      const result = ctx.roll({ dice: [6], interpret: ([n]) => n, cacheKey: 'proPunt', by: p.team }).value;
+      ctx.emit('roll', `Pro: rolled ${result}; needs 3+ — ${result >= 3 ? 're-roll allowed' : 'no re-roll'}.`, rule);
+      if (result < 3) return initial;
+      const rerolled = roll();
+      ctx.emit('roll', `${flightRule.title} ${die} re-rolled — D6 ${rerolled}.`, flightRule);
+      return rerolled;
+    }
+    if (choice === 'mascot' && !mascotCheck(ctx, p.team)) continue;
+    if (choice === 'team') useTeamReroll(ctx, p.team);
+    else if (choice === 'leader') {
+      team.leaderReroll = false;
+      ctx.emit('reroll', `Leader Re-roll used (${team.rerolls} Team Re-roll${team.rerolls === 1 ? '' : 's'} left).`, R.rerolls);
+    } else if (faq2026(ctx.s)) mascotCaptainFree(ctx, p.team);
+    if (loner) {
+      const check = rollTest(ctx, {
+        kind: 'loner',
+        player: p,
+        label: `Loner (${loner}+)`,
+        target: loner,
+        mods: [],
+        rule: { page: 131, title: 'Loner' },
+        teamReroll: false,
+        proAllowed: false,
+        onFail: 'the Team Re-roll is lost',
+      });
+      if (!check.success) return initial;
+    }
+    const result = roll();
+    ctx.emit('roll', `${flightRule.title} ${die} re-rolled — D6 ${result}.`, flightRule);
+    return result;
+  }
+}
 
 /**
  * Punt: after the free Move, a ball carrier kicks the ball: D6 on a Throw-in
@@ -459,36 +567,24 @@ export const PUNT_RULE = rule('punt');
  */
 export function performPunt(ctx: Ctx, p: Player, facing: Facing, act: Activation): void {
   const s = ctx.s;
+  if (ffbParity(s, 4) && hasSkill(p, 'myBall')) throw new IllegalAction('My Ball: cannot give up possession by Punting (p.132).');
   act.specialDone = true;
   act.over = true;
   if (!hasBall(s, p)) throw new IllegalAction(`${label(p)} must be holding the ball to Punt it (p.134).`);
   act.ballActionDone = true;
-  const kick = canUse(p, 'kick');
   ctx.emit('declare', `${label(p)} punts the ball ${FACING_LABEL[facing]}.`, PUNT_RULE, { facing });
-  const dirRoll = () => ctx.roll({ dice: [6], interpret: ([n]) => n, cacheKey: 'puntdir' });
-  let d = dirRoll();
-  ctx.emit('roll', `Punt direction: D6 ${d.value} (${d.value <= 2 ? 'left diagonal' : d.value <= 4 ? 'straight' : 'right diagonal'}).`, PUNT_RULE);
-  if (kick) {
-    const c = ctx.ask({ type: 'punt', team: p.team, prompt: `Punt direction D6 ${d.value}. Re-roll it (Kick)?`, options: [{ id: 'keep', label: 'Keep the direction' }, { id: 'reroll', label: 'Re-roll the direction (Kick)' }], rule: { page: 130, title: 'Kick' } });
-    if (c === 'reroll') {
-      d = dirRoll();
-      ctx.emit('roll', `Kick: direction re-rolled — D6 ${d.value}.`, { page: 130, title: 'Kick' });
-    }
-  }
-  const distRoll = () => ctx.roll({ dice: [6], interpret: ([n]) => n, cacheKey: 'puntdist' });
-  let n = distRoll();
-  ctx.emit('roll', `Punt distance: D6 ${n.value} squares.`, PUNT_RULE);
-  if (kick) {
-    const c = ctx.ask({ type: 'punt', team: p.team, prompt: `Punt distance ${n.value}. Re-roll it (Kick)?`, options: [{ id: 'keep', label: 'Keep the distance' }, { id: 'reroll', label: 'Re-roll the distance (Kick)' }], rule: { page: 130, title: 'Kick' } });
-    if (c === 'reroll') {
-      n = distRoll();
-      ctx.emit('roll', `Kick: distance re-rolled — D6 ${n.value}.`, { page: 130, title: 'Kick' });
-    }
-  }
-  const dir = facingDirection(facing, d.value);
+  const dirRoll = () => ctx.roll({ dice: [6], interpret: ([n]) => n, cacheKey: 'puntdir' }).value;
+  const initialDirection = dirRoll();
+  ctx.emit('roll', `Punt direction: D6 ${initialDirection} (${initialDirection <= 2 ? 'left diagonal' : initialDirection <= 4 ? 'straight' : 'right diagonal'}).`, PUNT_RULE);
+  const direction = rerollTemplateDie(ctx, p, 'punt', PUNT_RULE, 'direction', initialDirection, dirRoll);
+  const distRoll = () => ctx.roll({ dice: [6], interpret: ([n]) => n, cacheKey: 'puntdist' }).value;
+  const initialDistance = distRoll();
+  ctx.emit('roll', `Punt distance: D6 ${initialDistance} squares.`, PUNT_RULE);
+  const distance = rerollTemplateDie(ctx, p, 'punt', PUNT_RULE, 'distance', initialDistance, distRoll);
+  const dir = facingDirection(facing, direction);
   let cur = p.pos as Coord;
   s.ball = { kind: 'none' };
-  for (let i = 0; i < n.value; i++) {
+  for (let i = 0; i < distance; i++) {
     const next = add(cur, dir);
     if (!inBounds(next)) {
       ctx.emit('ball', `The punt goes into the crowd beyond ${fmt(cur)}: Turnover, and the fans throw it back.`, PUNT_RULE);
@@ -583,7 +679,7 @@ export function ballAndChainStep(ctx: Ctx, p: Player, facing: Facing, act: Activ
   } else if (occ) {
     ctx.emit('push', `${label(p)} crashes into the fallen ${label(occ)}.`, BNC_RULE);
     const out = pushAway(ctx, p, from, occ);
-    if (!out.crowd && occ.location === 'pitch') armourAndInjury(ctx, occ, { kind: 'knockedDown', reason: 'hit by the Ball & Chain', credit: vi(p) });
+    if (!out.crowd && occ.location === 'pitch') armourAndInjury(ctx, occ, { kind: 'knockedDown', reason: 'hit by the Ball & Chain', credit: vi(p), directArmour: true });
     if (!playerAt(s, to) && p.location === 'pitch' && p.stance === 'standing') moveInto(ctx, p, to);
   } else moveInto(ctx, p, to);
   if (rushFailed && p.location === 'pitch' && p.stance === 'standing') {
@@ -606,5 +702,3 @@ function moveInto(ctx: Ctx, p: Player, to: Coord): void {
 export function specialOptionsList(p: Player): DecisionOption[] {
   return specialsOf(p).map((id) => ({ id, label: SPECIALS[id].name }));
 }
-
-void clampD6;

@@ -40,6 +40,8 @@ export interface ModeCfg {
   p1: SideCfg;
   p2: SideCfg;
   rules: 'full' | 'introductory';
+  /** Fixtures that require a winner use extra time and a penalty shoot-out if tied. */
+  overtime?: boolean;
   /** Team Draft Budget for ready-made teams: a preset, or custom rules. */
   budget: number;
   budgetCustom: boolean;
@@ -129,6 +131,7 @@ function normaliseMode(m: SetupMode, raw: unknown): ModeCfg {
   const out: ModeCfg = {
     ...dm,
     ...x,
+    overtime: x.overtime === true,
     p1: { ...dm.p1, ...(x.p1 ?? {}) },
     p2: { ...dm.p2, ...(x.p2 ?? {}) },
     difficulty: { ...dm.difficulty, ...(x.difficulty ?? {}) },

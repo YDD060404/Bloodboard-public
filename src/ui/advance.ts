@@ -40,6 +40,7 @@ export function renderPostGame(app: App): HTMLElement {
   const cpu = m.options.computer?.team as TeamId | undefined;
   const box = h('div', { class: 'postgame' }, h('h4', null, 'Post-game: Star Player Points ', h('span', { class: 'muted small' }, '(League, p.96)')));
   const key = E.matchKey(g);
+  const plagueHires: Partial<Record<TeamId, HTMLInputElement>> = {};
   for (const team of ['A', 'B'] as TeamId[]) {
     const rows = E.postGameSpp(g, team);
     const name = g.teams[team].name;
@@ -53,9 +54,9 @@ export function renderPostGame(app: App): HTMLElement {
       box.appendChild(h('p', { class: 'small muted', id: `mirror-${team}` }, `${name} is Player 2’s match copy of the same saved team: nothing from it is added to the saved team.`));
       continue;
     }
+    const def = teamCache.get(m.teamIds[team]);
     const raised = E.raisedDead(g, team);
     if (raised.length) {
-      const def = teamCache.get(m.teamIds[team]);
       const room = !def || def.players.length < 16;
       box.appendChild(
         h(
@@ -65,6 +66,14 @@ export function renderPostGame(app: App): HTMLElement {
           `${raised.map((p) => `#${p.number} ${p.position}`).join(', ')} raised during the game — ${room ? 'hired for free when the SPP are added (it still adds its value to Team Value)' : 'lost: the Team Draft List already has 16 players'} (p.155).`,
         ),
       );
+    }
+    const offer = def && !m.sppApplied?.[team] ? E.plagueHireOffer(def, g, team) : undefined;
+    if (offer) {
+      const checkbox = h('input', { type: 'checkbox', disabled: !!offer.reason }) as HTMLInputElement;
+      plagueHires[team] = checkbox;
+      box.appendChild(h('p', { class: 'small' }, h('label', null, checkbox,
+        ` Hire #${offer.player.number} ${offer.position.name} for ${offer.position.cost.toLocaleString('en-GB')} gp (Plague Ridden, p.133).`),
+        offer.reason ? h('span', { class: 'muted' }, ` ${offer.reason}`) : null));
     }
     const mvp = m.mvp?.[team];
     if (mvp) {
@@ -139,7 +148,7 @@ export function renderPostGame(app: App): HTMLElement {
       h(
         'div',
         { class: 'btnrow' },
-        h('button', { class: 'btn primary', id: 'spp-apply', disabled: !both, title: both ? '' : 'Roll both MVPs first', onclick: () => void applySpp(app) }, 'Add the SPP to the saved teams'),
+        h('button', { class: 'btn primary', id: 'spp-apply', disabled: !both, title: both ? '' : 'Roll both MVPs first', onclick: () => void applySpp(app, plagueHires) }, 'Add the SPP to the saved teams'),
         !both ? h('span', { class: 'small muted' }, 'Roll both MVPs first.') : null,
       ),
     );
@@ -147,7 +156,7 @@ export function renderPostGame(app: App): HTMLElement {
   return box;
 }
 
-async function applySpp(app: App) {
+async function applySpp(app: App, plagueHires: Partial<Record<TeamId, HTMLInputElement>>) {
   const g = app.game;
   const m = g.match!;
   const done: string[] = [];
@@ -165,13 +174,16 @@ async function applySpp(app: App) {
       continue;
     }
     try {
-      const { team: updated, added, hired } = E.applyMatchSpp(JSON.parse(JSON.stringify(def)) as TeamDef, g, team);
-      await saveTeam(app, updated, false);
-      // The same team open in the editor: unsaved edits are kept and get the SPP too.
+      const opts = { hirePlague: plagueHires[team]?.checked ?? false };
+      const { team: updated, added, hired, plagueHire } = E.applyMatchSpp(JSON.parse(JSON.stringify(def)) as TeamDef, g, team, opts);
+      // Validate the same update to any unsaved editor draft before charging the saved team's Treasury.
       const ed = app.st.teamEdit;
-      if (ed?.id === updated.id) app.st.teamEdit = app.st.teamDirty ? E.applyMatchSpp(ed, g, team).team : (JSON.parse(JSON.stringify(updated)) as TeamDef);
+      const updatedEditor = ed?.id === updated.id && app.st.teamDirty ? E.applyMatchSpp(ed, g, team, opts).team : null;
+      await saveTeam(app, updated, false);
+      if (!teamCache.get(updated.id)?.sppMatches?.includes(E.matchKey(g))) continue;
+      if (ed?.id === updated.id) app.st.teamEdit = updatedEditor ?? (JSON.parse(JSON.stringify(updated)) as TeamDef);
       flags[team] = true;
-      done.push(`${updated.name}: ${added.length ? added.map((a) => `${a.name} +${a.spp}`).join(', ') : 'no SPP'}${hired.length ? `; hired for free (Masters of Undeath): ${hired.join(', ')}` : ''}`);
+      done.push(`${updated.name}: ${added.length ? added.map((a) => `${a.name} +${a.spp}`).join(', ') : 'no SPP'}${hired.length ? `; hired for free (Masters of Undeath): ${hired.join(', ')}` : ''}${plagueHire ? `; hired ${plagueHire}` : ''}`);
     } catch (e) {
       app.toast((e as Error).message, 'error');
       if (/already been added/.test((e as Error).message)) flags[team] = true;

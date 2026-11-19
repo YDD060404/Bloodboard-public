@@ -164,13 +164,13 @@ export function emphasise(w: Weights, obj: ObjectiveId): Weights {
 }
 
 /**
- * V5.5: the match clock and the score. In the last Turns of the second half, a team that is behind values scoring
+ * In the last Turns of the second half or extra time, a team that is behind values scoring
  * chances and progress more and fears a Turnover less (there is little to lose); a team that is ahead values keeping
  * the ball safe and stopping the opponent's scoring more. Level scores and the rest of the match: unchanged.
  */
 export function clockAdjusted(w: Weights, s: GameState, team: TeamId): Weights {
   const m = s.match;
-  if (!m || m.half !== 2) return w;
+  if (!m || m.half === 1) return w;
   const left = E.rulesFor(s).turnsPerHalf - s.teams[team].turn;
   if (left > 2) return w;
   const diff = s.teams[team].score - s.teams[team === 'A' ? 'B' : 'A'].score;

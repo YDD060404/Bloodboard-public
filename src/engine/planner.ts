@@ -9,9 +9,10 @@ import { starReady, starTestBonus } from './stars';
 import { wizardReason } from './wizard';
 import { biteTargetAdjacent } from './traits';
 import { isMatchInput, matchInputReason } from './match';
-import { interceptMods, interceptors, passInfo } from './pass';
+import { inputShapeReason } from './inputShape';
+import { interceptMods, interceptors, passInfo, passOutcome } from './pass';
 import { modSum } from './roll';
-import { canUse, cloneState, findPlayer, getPlayer, hasSkill, label, markersOf } from './state';
+import { canUse, cloneState, ffbParity, findPlayer, getPlayer, hasBall, hasSkill, label, markersOf } from './state';
 import type { ActionInput, Coord, DecisionRequest, GameEvent, GameState, Player, PlayerActionInput, TeamId } from './types';
 
 export interface PlanOptions {
@@ -163,15 +164,16 @@ export function makeDecider(policy: Policy) {
     const s = ctx.s;
     switch (req.type) {
       case 'reroll': {
-        if (req.context && req.context.kind === 'blockDice') {
-          const pool = req.context.pool as BlockFace[];
+        function blockRerollChoice(
+          pool: BlockFace[], defender: unknown, chooser: unknown, has: (id: string) => boolean,
+        ): string {
           const act = s.turn.activation;
-          const att = findPlayer(s, req.context.attacker as string);
-          const def = findPlayer(s, req.context.defender as string);
+          const att = findPlayer(s, req.context?.attacker as string);
+          const def = findPlayer(s, defender as string);
           if (!att || !def) return 'none';
           const isBlitz = act?.action === 'blitz';
           const scores = pool.map((f) => faceScore(f, att, def, isBlitz));
-          const chooserAtt = req.context.chooser === 'attacker';
+          const chooserAtt = chooser === 'attacker';
           const result = chooserAtt ? Math.max(...scores) : Math.min(...scores);
           if (result >= 0) return 'none';
           if (policy.useSkillRerolls && has('veteran')) return 'veteran';
@@ -188,6 +190,19 @@ export function makeDecider(policy: Policy) {
           if (has('brawler') && worst === 'bothDown') return 'brawler';
           if (has('hatred') && worst === 'playerDown') return 'hatred';
           if (policy.usePro && has(`pro:${worst}`)) return `pro:${worst}`;
+          return 'none';
+        }
+        const roll = req.context;
+        if (roll?.optionalUpgrade) return 'none';
+        if (roll?.kind === 'blockDice') {
+          return blockRerollChoice(roll.pool as BlockFace[], roll.defender, roll.chooser, has);
+        }
+        if (roll?.kind === 'multipleBlockDice') {
+          const pools = roll.pools as Array<{ defender: string; pool: BlockFace[]; chooser: string; rerolls: string[] }>;
+          for (const { defender, pool, chooser, rerolls } of pools ?? []) {
+            const id = `target:${defender}`;
+            if (has(id) && blockRerollChoice(pool, defender, chooser, (option) => rerolls?.includes(option) ?? false) !== 'none') return id;
+          }
           return 'none';
         }
         if (policy.useSkillRerolls && has('skill')) return 'skill';
@@ -262,6 +277,7 @@ export function makeDecider(policy: Policy) {
         return best;
       }
       case 'divingTackle':
+        return req.context?.affectsOutcome === false ? 'none' : (ids.find((i) => i !== 'none') ?? 'none');
       case 'tentacles':
       case 'shadowing':
         return ids.find((i) => i !== 'none') ?? 'none';
@@ -270,8 +286,13 @@ export function makeDecider(policy: Policy) {
       case 'hitAndRun':
         return 'stay';
       case 'skill':
-        // Sidestep / Grab usage: the defender uses Sidestep; the attacker does not use Grab.
-        return req.context?.skill === 'sidestep' ? 'yes' : 'no';
+        if (req.context?.skillModifier) return ids[0];
+        return ['block', 'dodge', 'pickMeUp', 'safePass', 'sidestep', 'steadyFooting', 'trickster'].some((id) => req.context?.skill === id) ? 'yes' : 'no';
+      case 'squigRageMate':
+        return ids.find((id) => {
+          const player = findPlayer(s, id);
+          return player?.stance === 'standing' && !hasBall(s, player);
+        }) ?? 'none';
       case 'safePairOfHands':
         return ids[0];
       case 'starRule':
@@ -616,6 +637,8 @@ function blockAnalysis(s: GameState, step: StepRecord, att: Player, def: Player,
  * input cannot be declared, before any dice are considered.
  */
 function preflight(state: GameState, base: GameState, input: ActionInput): string[] {
+  const shape = inputShapeReason(input);
+  if (shape) return [shape];
   if (state.pending) return ['A decision is pending.'];
   if (isMatchInput(input)) return ['Match sequence steps (set-up, kick-off, end of Drive) are not planned: they are resolved directly.'];
   if (input.kind === 'wizard') {
@@ -659,6 +682,8 @@ function trace(base: GameState, input: ActionInput, policy: Policy): { errors: s
  */
 export function validateInput(state: GameState, input: ActionInput): string[] {
   usePitch(state);
+  const shape = inputShapeReason(input);
+  if (shape) return [shape];
   if (isMatchInput(input)) {
     const why = matchInputReason(state, input);
     return why ? [why] : [];
@@ -678,7 +703,7 @@ export function planAction(state: GameState, input: ActionInput, options: PlanOp
   usePitch(state);
   // Throw Bomb (p.125): scatters, catches, re-throws and a blast with Armour and Injury Rolls for every player hit branch
   // very widely — its preview stops at 1 in 10,000 (the rest is reported as not explored, never guessed).
-  const bomb = input.kind === 'playerAction' && input.special === 'bombardier';
+  const bomb = input?.kind === 'playerAction' && input.special === 'bombardier';
   const opts: Required<PlanOptions> = { threshold: options.threshold ?? (bomb ? 1e-4 : 1e-9), maxLeaves: options.maxLeaves ?? (bomb ? 8000 : 60000), followUp: options.followUp ?? true };
   const base = stripped(state);
   const res: PlanResult = {
@@ -767,14 +792,8 @@ function passPreview(base: GameState, traceCtx: Ctx, input: PlayerActionInput): 
   let acc = 0;
   let inacc = 0;
   let fum = 0;
-  const outcome = (n: number): 'accurate' | 'inaccurate' | 'fumble' | 'safe' => {
-    if (n === 1) return safe ? 'safe' : 'fumble';
-    if (setPiece) return 'accurate';
-    const mod = Math.max(1, Math.min(6, n + m));
-    if (n !== 6 && mod <= 1) return 'fumble';
-    if (n === 6 || mod >= pa) return input.hailMary ? 'inaccurate' : 'accurate';
-    return 'inaccurate';
-  };
+  const rev6 = ffbParity(ctx.s, 6);
+  const outcome = (n: number) => passOutcome(n, m, pa, safe, !!input.hailMary, setPiece, rev6);
   // The thrower's coach rolls: standard, or the difficulty house rule judging the throw as the match does.
   const wp = testWeights(ctx.s, p.team, (n) => outcome(n) === (input.hailMary ? 'inaccurate' : 'accurate'));
   const pf = (n: number) => (wp ? wp[n - 1] : 1 / 6);

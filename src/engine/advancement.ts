@@ -320,7 +320,13 @@ export function advancementValue(p: AdvancingPlayer): number {
 // Earning Star Player Points (p.96)
 // ---------------------------------------------------------------------------
 
-export const SPP_AWARD = { completion: 1, ttm: 1, landing: 1, interception: 2, casualty: 2, touchdown: 3, mvp: 4 } as const;
+/**
+ * SPP per tally kind (p.96). The last four are the SPP Prayers to Nuffle (p.143), credited only to a team that received
+ * that Prayer: Perfect Passing (10) — a Completion earns 2 SPP, i.e. +1 on top of `completion`; Dazzling Catching (11)
+ * — catching a Pass earns 1 SPP; Fan Interaction (12) — a Casualty caused by a Push into the Crowd earns the pusher
+ * 2 SPP; Fouling Frenzy (13) — a Casualty caused by a Foul earns the fouler 2 SPP.
+ */
+export const SPP_AWARD = { completion: 1, ttm: 1, landing: 1, interception: 2, casualty: 2, touchdown: 3, mvp: 4, perfectPassing: 1, dazzlingCatch: 1, crowdCasualty: 2, foulCasualty: 2 } as const;
 export type SppKind = keyof typeof SPP_AWARD;
 /** Brawlin' Brutes (p.154): 3 SPP for a Casualty and 2 SPP for a Touchdown. */
 export const BRAWLIN_BRUTES_PAGE = 154;
@@ -331,4 +337,4 @@ export function sppAward(kind: SppKind, specialRules?: readonly string[]): numbe
   }
   return SPP_AWARD[kind];
 }
-export const SPP_LABEL: Record<SppKind, string> = { completion: 'Completion', ttm: 'Superb Throw Team-mate', landing: 'Landed safely', interception: 'Interception', casualty: 'Casualty', touchdown: 'Touchdown', mvp: 'Most Valuable Player' };
+export const SPP_LABEL: Record<SppKind, string> = { completion: 'Completion', ttm: 'Superb Throw Team-mate', landing: 'Landed safely', interception: 'Interception', casualty: 'Casualty', touchdown: 'Touchdown', mvp: 'Most Valuable Player', perfectPassing: 'Perfect Passing (Completion +1)', dazzlingCatch: 'Dazzling Catching (Catch)', crowdCasualty: 'Fan Interaction (Casualty, Crowd)', foulCasualty: 'Fouling Frenzy (Casualty, Foul)' };

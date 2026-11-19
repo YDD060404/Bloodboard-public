@@ -23,6 +23,9 @@ export function newTeam(id: TeamId, name: string, rosterId?: string): TeamState 
   };
 }
 
+/** FFB-correspondence revision written into new games (GameOptions.ffbParity). */
+export const FFB_PARITY = 6;
+
 export function newGame(opts: { a?: { name: string; roster?: string }; b?: { name: string; roster?: string }; seed?: number; weather?: Weather } = {}): GameState {
   return {
     format: 'bloodboard-state',
@@ -44,7 +47,7 @@ export function newGame(opts: { a?: { name: string; roster?: string }; b?: { nam
       activation: null,
     },
     rng: { seed: opts.seed ?? randomSeed(), counter: 0 },
-    options: { rulerWidth: DEFAULT_RULER_WIDTH },
+    options: { rulerWidth: DEFAULT_RULER_WIDTH, ffbParity: FFB_PARITY },
     log: [],
     pending: null,
   };

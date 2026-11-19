@@ -166,7 +166,7 @@ test('Both Down: Block keeps the attacker up; defender without Block goes down; 
   b.ball(c(2, 2));
   const s = b.start();
   const input: PlayerActionInput = { kind: 'playerAction', playerId: 'A1', action: 'block', path: [], blockTarget: 'B1' };
-  const res = runScripted(s, input, [2, 1, 1]);
+  const res = runScripted(s, input, [2, 1, 1], ['yes']);
   assert.equal(res.status, 'completed', res.events.map((e) => e.text).join('\n'));
   assert.equal(p(res.state, 'A1').stance, 'standing');
   assert.equal(p(res.state, 'B1').stance, 'prone');

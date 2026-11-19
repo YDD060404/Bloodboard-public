@@ -221,6 +221,38 @@ export function newTeamDef(kind: MatchKind, rosterId: string | undefined, name: 
   };
 }
 
+/** User-supplied 1,150K Night Goblins trial lineup using the Tier 4 Matched Play skill budget. */
+export function nightGoblins1150(id: string, withApothecary = false): TeamDef {
+  const r = ROSTER_BY_ID.nightGoblins;
+  const name = withApothecary ? 'Night Goblins · 1130K Apothecary' : 'Night Goblins · 1150K';
+  const t = newTeamDef('tournament', r.id, name, id);
+  t.play = 'tournament';
+  t.tier = 4;
+  t.budget = 1150000;
+  t.dedicatedFans = 0;
+  t.rerolls = withApothecary ? 2 : 3;
+  t.apothecary = withApothecary;
+  t.assistantCoaches = 2;
+  t.notes = 'Preview roster. Tier 4 is the selected trial rules pack.';
+  const groups = [
+    ['lineman', 5],
+    ['squigHerder', 2, 'sidestep'],
+    ['squigHopper', 2, 'sidestep'],
+    ['squigWrangler', 2, 'mightyBlow'],
+    ['caveSquig', 2, 'block'],
+    ['trainedTroll', 1],
+  ] as const;
+  for (const [position, count, skill] of groups) {
+    for (let i = 0; i < count; i++) {
+      const n = t.players.length + 1;
+      const p = playerFromRoster(r, position, n, `${id}-${n}`);
+      if (skill) p.boughtSkill = skill;
+      t.players.push(p);
+    }
+  }
+  return t;
+}
+
 export function playerFromRoster(r: Roster, positionId: string, number: number, id: string): TeamPlayerDef {
   const pos = r.positions.find((p) => p.id === positionId);
   if (!pos) throw new Error(`Unknown position ${positionId}`);
@@ -592,6 +624,10 @@ export function usesSevensInsignificantException(t: TeamDef): boolean {
 /** Check a team for match play. Tournament teams must follow the draft template exactly. */
 export function validateTeamDef(t: TeamDef): TeamIssue[] {
   const out: TeamIssue[] = [];
+  const unreadable = teamShapeErrors(t, 'read');
+  if (unreadable.length) return unreadable.map((text) => ({ level: 'error', text }));
+  for (const text of teamShapeErrors(t)) out.push({ level: 'error', text });
+  if (typeof t.name !== 'string') return out;
   const available = t.players.filter((p) => !p.unavailable);
   if (!t.name.trim()) out.push({ level: 'error', text: 'The team needs a name.' });
   if (available.length < 1) out.push({ level: 'error', text: 'The team has no available players.' });
@@ -613,7 +649,7 @@ export function validateTeamDef(t: TeamDef): TeamIssue[] {
   // them with Insignificant ones. A League team that has played (Star Player Points, advancements or recorded matches) is no longer an
   // initial draft, so the check stays silent for it; the eleven-player floor is enforced elsewhere (never below 11).
   const evolvedLeague = t.kind === 'league' && (!!t.sppMatches?.length || t.players.some((p) => (p.spp ?? 0) > 0 || !!p.advancements?.length));
-  if (insig > t.players.length - insig && t.variant !== 'sevens' && !evolvedLeague) out.push({ level: t.kind === 'tournament' ? 'error' : 'warning', text: `${insig} players with Insignificant: ${t.kind === 'league' ? 'an initial League Team Draft List' : 'a Team Draft List'} may not include more of them than players without it (p.129). A League team may exceed this later by hiring and firing (FAQ May 2026).` });
+  if (insig > t.players.length - insig && t.variant !== 'sevens' && !evolvedLeague) out.push({ level: 'error', text: `${insig} players with Insignificant: ${t.kind === 'league' ? 'an initial League Team Draft List' : 'a Team Draft List'} may not include more of them than players without it (p.129). A League team may exceed this later by hiring and firing (FAQ May 2026).` });
   if (t.allStar) return allStarIssues(t, out);
   leagueIssues(t, out);
   captainIssues(t, out);
@@ -721,6 +757,38 @@ function validateSevensDraft(t: TeamDef, out: TeamIssue[]): TeamIssue[] {
   return out;
 }
 
+/**
+ * Field types a team's consumers rely on: the player entries and the team's Re-roll count.
+ * - level 'read': what no consumer can read (a player that is not an object, skills / keywords that are not lists of
+ *   the right items) — validateTeamDef, createMatch and the interface threw a TypeError on these; parseTeamDef refuses them.
+ * - level 'all' (default) adds wrongly-typed numbers and text (stats, shirt number, PA, Re-rolls, names): such a team still
+ *   loads so its owner can fix it, validateTeamDef lists them as errors, and createMatch refuses it (the match state it
+ *   used to build was one validateState rejects — an unsaveable match).
+ * Content (positions, skills that exist, costs) stays with validateTeamDef.
+ */
+export function teamShapeErrors(t: unknown, level: 'read' | 'all' = 'all'): string[] {
+  const o = t as Record<string, unknown>;
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return ['A team must be an object.'];
+  const errors: string[] = [];
+  const isInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v);
+  const all = level === 'all';
+  if (all && (!isInt(o.rerolls) || (o.rerolls as number) < 0)) errors.push('rerolls must be a whole number, 0 or more.');
+  if (!Array.isArray(o.players)) return [...errors, 'players must be a list.'];
+  o.players.forEach((p: unknown, i: number) => {
+    const q = p as Record<string, unknown>;
+    const at = `players[${i}]`;
+    if (!q || typeof q !== 'object' || Array.isArray(q)) return void errors.push(`${at} must be an object.`);
+    if (all) {
+      for (const k of ['id', 'name', 'position']) if (typeof q[k] !== 'string') errors.push(`${at}.${k} must be text.`);
+      for (const k of ['number', 'ma', 'st', 'ag', 'av']) if (!isInt(q[k])) errors.push(`${at}.${k} must be a whole number.`);
+      if (q.pa !== null && !isInt(q.pa)) errors.push(`${at}.pa must be a whole number or null.`);
+    }
+    if (!Array.isArray(q.skills) || !q.skills.every((s) => !!s && typeof s === 'object' && typeof (s as Record<string, unknown>).id === 'string')) errors.push(`${at}.skills must be a list of skills ({"id": …}).`);
+    if (!Array.isArray(q.keywords) || !q.keywords.every((k) => typeof k === 'string')) errors.push(`${at}.keywords must be a list of text.`);
+  });
+  return errors;
+}
+
 export function parseTeamDef(text: string): { ok: true; team: TeamDef } | { ok: false; errors: string[] } {
   let v: unknown;
   try {
@@ -735,6 +803,7 @@ export function parseTeamDef(text: string): { ok: true; team: TeamDef } | { ok: 
   if (t.variant !== undefined && t.variant !== 'standard' && t.variant !== 'sevens') errors.push('variant must be "sevens" or absent.');
   if (!Array.isArray(t.players)) errors.push('players must be a list.');
   if (typeof t.name !== 'string') errors.push('name is missing.');
+  if (!errors.length) errors.push(...teamShapeErrors(t, 'read'));
   if (errors.length) return { ok: false, errors };
   return { ok: true, team: t as TeamDef };
 }

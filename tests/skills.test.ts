@@ -106,7 +106,18 @@ test('Stumble: Dodge turns it into a Push; Tackle cancels Dodge (p.62, p.137)', 
   };
   const noTackle = runScripted(mk(false), blk('A1', 'B1'), [5], (req) => (req.type === 'followUp' ? 'no' : req.options[0].id));
   assert.equal(p(noTackle.state, 'B1').stance, 'standing');
-  const withTackle = runScripted(mk(true), blk('A1', 'B1'), [5, 1, 1], (req) => (req.type === 'followUp' ? 'no' : req.options[0].id));
+  const declineDodge = runScripted(mk(false), blk('A1', 'B1'), [5, 1, 1], (req) => {
+    if (req.context?.skill === 'dodge') {
+      assert.equal(req.team, 'B');
+      return 'no';
+    }
+    return req.type === 'followUp' ? 'no' : req.options[0].id;
+  });
+  assert.equal(p(declineDodge.state, 'B1').stance, 'prone');
+  const withTackle = runScripted(mk(true), blk('A1', 'B1'), [5, 1, 1], (req) => {
+    assert.notEqual(req.context?.skill, 'dodge');
+    return req.type === 'followUp' ? 'no' : req.options[0].id;
+  });
   assert.equal(p(withTackle.state, 'B1').stance, 'prone');
 });
 
@@ -319,7 +330,7 @@ test('Steady Footing: a 6 avoids falling and there is no Turnover (p.136)', () =
   b.add('B', 'orc', 'lineman', c(11, 7), { id: 'B1' });
   b.ball(c(1, 1));
   const s = b.start();
-  const r = runScripted(s, mv('A1', [[9, 7]]), [1, 6], ['none']);
+  const r = runScripted(s, mv('A1', [[9, 7]]), [1, 6], (req) => req.type === 'reroll' ? 'none' : 'yes');
   assert.equal(r.status, 'completed', texts(r));
   assert.equal(p(r.state, 'A1').stance, 'standing');
 });
@@ -464,6 +475,21 @@ test('Standing up: 3 squares, or a 4+ roll with MA 2 (p.54); Jump Up stands for 
   p(s2, 'A1').skills.push({ id: 'jumpUp' });
   const r4 = runScripted(s2, mv('A1', [[11, 7]]), []);
   assert.equal(r4.state.turn.activation?.maUsed, 1);
+});
+
+test('Timmm-ber! counts only adjacent Open Standing teammates and a natural 1 still fails', () => {
+  const b = new Pos();
+  b.add('A', 'human', 'lineman', c(10, 7), { id: 'T', ma: 2, stance: 'prone', extraSkills: [{ id: 'timmmber' }] });
+  b.add('A', 'human', 'lineman', c(9, 7), { id: 'A2' });
+  b.add('A', 'human', 'lineman', c(9, 8), { id: 'A3' });
+  b.add('A', 'human', 'lineman', c(11, 7), { id: 'A4', stance: 'prone' });
+  b.add('B', 'human', 'lineman', c(7, 9), { id: 'M' });
+  b.ball(c(1, 1));
+  const s = b.start();
+  assert.equal(p(runScripted(s, mv('T', []), [2]).state, 'T').stance, 'standing');
+  assert.equal(p(runScripted(s, mv('T', []), [1]).state, 'T').stance, 'prone');
+  p(s, 'M').pos = c(8, 9);
+  assert.equal(p(runScripted(s, mv('T', []), [2]).state, 'T').stance, 'prone');
 });
 
 test('Sprint allows a third Rush; Sure Feet re-rolls a Rush once per Turn (p.136)', () => {
@@ -621,7 +647,7 @@ test('Safe Pass: a natural 1 keeps the ball, ends the activation, no Turnover (p
   b.add('B', 'orc', 'lineman', c(20, 1), { id: 'B1' });
   b.give(t);
   const s = b.start();
-  const r = runScripted(s, passIn('A1', 13, 7), [1]);
+  const r = runScripted(s, passIn('A1', 13, 7), [1], ['yes']);
   assert.equal(r.status, 'completed', texts(r));
   assert.deepEqual(r.state.ball, { kind: 'held', playerId: 'A1' });
   assert.equal(r.state.turn.activation, null);
@@ -637,7 +663,7 @@ test('Accurate/Cannoneer/Nerves of Steel/Very Sunny modify the Passing Ability T
   s.weather = 'verySunny';
   const plan = planAction(s, passIn('A1', 13, 7));
   const mods = plan.pass!.mods.map((m) => `${m.label}:${m.value}`).sort();
-  assert.deepEqual(mods, ['Accurate:1', 'Very Sunny:-1']);
+  assert.deepEqual(mods, ['Accurate:1', 'Marked x1:-1', 'Nerves of Steel:1', 'Very Sunny:-1']);
 });
 
 test('Hail Mary Pass: any square, never Accurate, cannot be Intercepted (p.129)', () => {
@@ -737,7 +763,7 @@ test('Pick-me-up at the end of the opposition Turn (p.132)', () => {
   b.add('B', 'orc', 'lineman', c(21, 9), { id: 'B2', stance: 'prone' });
   b.ball(c(1, 1));
   const s = b.start();
-  const r = runScripted(s, { kind: 'endTurn' }, [5]);
+  const r = runScripted(s, { kind: 'endTurn' }, [5], ['yes']);
   assert.equal(p(r.state, 'B2').stance, 'standing');
 });
 
@@ -769,7 +795,7 @@ test('Secure the Ball is not allowed with a Standing opponent within 2 squares, 
 test('V4: every Skill and Trait of the catalogue is implemented — nothing is disabled any more', () => {
   const notDone = SKILLS.filter((k) => k.support !== 'implemented' || gated(k.id)).map((k) => k.id);
   assert.deepEqual(notDone, []);
-  assert.equal(SKILLS.length, 108);
+  assert.equal(SKILLS.filter((s) => s.id !== 'squigRage' && s.id !== 'squigRestraint').length, 108);
   // Blocks against a Ball & Chain player (the last one that used to be disabled) are planned normally.
   const b = new Pos();
   b.add('A', 'human', 'lineman', c(10, 7), { id: 'A1' });

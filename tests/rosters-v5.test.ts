@@ -89,7 +89,7 @@ const PRINTED: Record<string, [number, number, boolean, string[], string[], numb
 };
 
 test('31 Team Rosters: the 25 added in V5 with their printed page, re-roll price, Apothecary, Leagues and special rules', () => {
-  assert.equal(ROSTERS.length, 31);
+  assert.equal(ROSTERS.filter((r) => !r.preview).length, 31);
   for (const [id, [page, rr, apo, leagues, rules, npos]] of Object.entries(PRINTED)) {
     const r = ROSTER_BY_ID[id];
     assert.ok(r, id);

@@ -1,3 +1,4 @@
+import { hasPrayer } from './prayers';
 import { adjacent, eq, fmt, inBounds, passRange, RANGE_LABEL, RANGE_MOD, rulerOverlaps, type PassRange } from './board';
 import { ballArrives, blastItBest, blastItOutcomes, bounce, catchAttempt, checkTouchdown, disturbingPresenceMods, scatter, scatterPath, throwIn } from './ball';
 import { onTheBallPass } from './onTheBall';
@@ -5,16 +6,17 @@ import { awardSpp } from './spp';
 import { gated } from './skills';
 import { requireBite } from './traits';
 import { ActionStop, Ctx, IllegalAction, type Mod } from './context';
-import { d6Success } from './dice';
+import { passingGrade } from './dice';
 import { rollTest } from './roll';
 import { R } from './rules';
-import { ballHolder, canUse, hasBall, hasSkill, hasTackleZone, label, markersOf, other, pitchPlayers, playerAt, skillKeywords } from './state';
+import { ballHolder, canUse, ffbParity, hasBall, hasSkill, hasTackleZone, label, markersOf, other, pitchPlayers, playerAt, skillKeywords } from './state';
 import type { Activation, Coord, Player } from './types';
 import { askStar, spendStar, STAR_BY_ID, starReady, starRuleRef } from './stars';
 
 export function passBlockedReason(ctx: Ctx, p: Player): string | null {
   if (p.pa === null) return 'This player has no Passing Ability (PA "-"); the rulebook gives no rule for such a pass, so Pass Actions are disabled.';
   if (hasSkill(p, 'myBall')) return 'My Ball: this player may not declare Pass Actions (p.132).';
+  if (hasSkill(p, 'noBall')) return 'No Ball: this player may not declare Pass Actions (p.132).';
   const otb = gated('onTheBall') ? pitchPlayers(ctx.s, other(p.team)).find((q) => canUse(q, 'onTheBall')) : undefined;
   if (otb) return `Not available yet: ${label(otb)} has On the Ball (p.132), so Pass Actions are disabled in this version.`;
   const dc = gated('divingCatch') ? pitchPlayers(ctx.s).find((q) => canUse(q, 'divingCatch')) : undefined;
@@ -46,16 +48,18 @@ export function passInfo(ctx: Ctx, p: Player, from: Coord, target: Coord, hailMa
   if (RANGE_MOD[range] && !tandem) mods.push({ label: hailMary ? 'Hail Mary (Long Bomb)' : RANGE_LABEL[range], value: RANGE_MOD[range] });
   const tmp = { ...p, pos: from };
   const m = markersOf(ctx.s, from, p.team).length;
-  if (m && !canUse(tmp, 'nervesOfSteel')) mods.push({ label: `Marked x${m}`, value: -m });
+  const nerves = canUse(tmp, 'nervesOfSteel');
+  if (m && (!nerves || ffbParity(ctx.s, 5))) mods.push({ label: `Marked x${m}`, value: -m });
+  if (m && nerves && ffbParity(ctx.s, 5)) mods.push({ label: 'Nerves of Steel', value: m, optionalSkill: 'nervesOfSteel' });
   if (ctx.s.weather === 'verySunny') mods.push({ label: 'Very Sunny', value: -1 });
   mods.push(...disturbingPresenceMods(ctx, tmp));
-  if (canUse(p, 'accurate') && (range === 'quick' || range === 'short')) mods.push({ label: 'Accurate', value: 1 });
-  if (canUse(p, 'cannoneer') && (range === 'long' || range === 'bomb')) mods.push({ label: 'Cannoneer', value: 1 });
+  if (canUse(p, 'accurate') && (range === 'quick' || range === 'short')) mods.push({ label: 'Accurate', value: 1, optionalSkill: 'accurate' });
+  if (canUse(p, 'cannoneer') && (range === 'long' || range === 'bomb')) mods.push({ label: 'Cannoneer', value: 1, optionalSkill: 'cannoneer' });
   return { range, mods, hailMary };
 }
 
 /** Animosity (p.123) check for a Pass or Hand-off to a team-mate. Returns false if refused. */
-function animosity(ctx: Ctx, p: Player, receiver: Player | undefined, act: Activation): boolean {
+function animosity(ctx: Ctx, p: Player, receiver: Player | undefined, act?: Activation): boolean {
   if (!receiver || receiver.team !== p.team || !hasSkill(p, 'animosity')) return true;
   const kws = skillKeywords(p, 'animosity');
   const applies = kws.some((k) => k.toLowerCase() === 'all' || receiver.keywords.includes(k));
@@ -69,11 +73,11 @@ function animosity(ctx: Ctx, p: Player, receiver: Player | undefined, act: Activ
     rule: { page: 123, title: 'Animosity' },
     teamReroll: true,
     proAllowed: true,
-    onFail: 'refuses; activation ends',
+    onFail: act ? 'refuses; activation ends' : 'refuses to pass',
   });
   if (!r.success) {
-    ctx.emit('status', `${label(p)} refuses to give the ball to ${label(receiver)}; the activation ends.`, { page: 123, title: 'Animosity' });
-    act.over = true;
+    ctx.emit('status', `${label(p)} refuses to give the ball to ${label(receiver)}${act ? '; the activation ends' : ''}.`, { page: 123, title: 'Animosity' });
+    if (act) act.over = true;
     return false;
   }
   return true;
@@ -96,19 +100,53 @@ export function interceptAttempt(ctx: Ctx, q: Player, accurate: boolean, what: s
     spendStar(ctx, q, `D6 ${r.faces[0]} — ${r.value === 'S' ? 'he intercepts automatically' : 'no luck: he rolls to Intercept as normal'}.`);
     if (r.value === 'S') return true;
   }
-  return rollTest(ctx, { kind: 'intercept', player: q, label: `${label(q)} intercepts${what === 'the pass' ? '' : ` ${what}`}`, target: q.ag, mods: interceptMods(ctx, q, accurate), rule: R.interception, teamReroll: false, proAllowed: false, onFail }).success;
+  // A Dump-off interceptor can belong to the active team, unlike a regular pass interceptor (p.33).
+  return rollTest(ctx, { kind: 'intercept', player: q, label: `${label(q)} intercepts${what === 'the pass' ? '' : ` ${what}`}`, target: q.ag, mods: interceptMods(ctx, q, accurate), rule: R.interception, teamReroll: ffbParity(ctx.s, 6), proAllowed: false, onFail }).success;
 }
 
 export function interceptMods(ctx: Ctx, q: Player, accurate: boolean): Mod[] {
   const mods: Mod[] = [{ label: accurate ? 'Accurate Pass' : 'Inaccurate Pass', value: accurate ? -3 : -2 }];
   const m = markersOf(ctx.s, q.pos as Coord, q.team).length;
-  if (m) mods.push({ label: `Marked x${m}`, value: -m });
+  // The official p.132 scope is Pass and Catch. Earlier games used the FFB Interception extension.
+  if (m && (ffbParity(ctx.s, 4) || !canUse(q, 'nervesOfSteel'))) mods.push({ label: `Marked x${m}`, value: -m });
   if (ctx.s.weather === 'pouringRain') mods.push({ label: 'Pouring Rain', value: -1 });
   if (hasSkill(q, 'stunty')) mods.push({ label: 'Stunty', value: -1 });
-  if (canUse(q, 'extraArms')) mods.push({ label: 'Extra Arms', value: 1 });
-  if (canUse(q, 'veryLongLegs')) mods.push({ label: 'Very Long Legs', value: 2 });
+  if (canUse(q, 'extraArms')) mods.push({ label: 'Extra Arms', value: 1, optionalSkill: 'extraArms' });
+  if (canUse(q, 'veryLongLegs')) mods.push({ label: 'Very Long Legs', value: 2, optionalSkill: 'veryLongLegs' });
   mods.push(...disturbingPresenceMods(ctx, q));
   return mods;
+}
+
+/** The coach may decline Safe Pass after a final natural 1 (pp.121, 135). */
+export function useSafePass(ctx: Ctx, p: Player): boolean {
+  return !ffbParity(ctx.s, 4) || ctx.ask({
+    type: 'skill',
+    team: p.team,
+    prompt: `Use Safe Pass to avoid ${label(p)}'s natural-1 fumble?`,
+    options: [{ id: 'yes', label: 'Use Safe Pass' }, { id: 'no', label: 'Allow the fumble' }],
+    context: { skill: 'safePass' },
+    rule: { page: 135, title: 'Safe Pass' },
+  }) === 'yes';
+}
+
+export function passOutcome(natural: number, modifier: number, target: number, safePass: boolean, hailMary: boolean, setPiece: boolean, rev6: boolean): 'accurate' | 'inaccurate' | 'fumble' | 'safe' {
+  if (natural === 1 && safePass) return 'safe';
+  if (natural !== 1 && setPiece) return 'accurate';
+  const grade = passingGrade(natural, target, modifier, rev6);
+  return grade === 'accurate' && hailMary ? 'inaccurate' : grade;
+}
+
+function awardPassCatch(ctx: Ctx, passer: Player, accurate: boolean, direct: boolean): void {
+  if (!direct) return;
+  const catcher = ballHolder(ctx.s);
+  if (!catcher || catcher.id === passer.id) return;
+  // Completion (p.96) and Prayers 10–11 (p.143) require a catch before the ball bounces.
+  if (accurate && catcher.team === passer.team) {
+    awardSpp(ctx, passer, 'completion');
+    if (hasPrayer(ctx.s, passer.team, 10)) awardSpp(ctx, passer, 'perfectPassing');
+  }
+  // Dazzling Catching belongs to the catcher's team, even for an opposing or inaccurate pass.
+  if (hasPrayer(ctx.s, catcher.team, 11)) awardSpp(ctx, catcher, 'dazzlingCatch');
 }
 
 /** Pass Action (p.70-73). */
@@ -140,6 +178,7 @@ export function performPass(ctx: Ctx, p: Player, target: Coord, hailMary: boolea
   // Sevens Desperate Measure Set Piece (Spike! 22 p.15): Accurate on any roll of 2+ — the PA and modifiers ignored.
   const setPiece = !!act.setPiece && !hailMary;
   const pa = setPiece ? 2 : (p.pa as number);
+  const rev6 = ffbParity(s, 6);
   const res = rollTest(ctx, {
     kind: 'pass',
     player: p,
@@ -147,15 +186,8 @@ export function performPass(ctx: Ctx, p: Player, target: Coord, hailMary: boolea
     target: pa,
     mods: setPiece ? [] : info.mods,
     rule: R.passTest,
-    outcome: (n, m) => {
-      if (n === 1) return safePass ? 'safe' : 'fumble';
-      if (setPiece) return 'accurate';
-      const mod = Math.max(1, Math.min(6, n + m));
-      if (n !== 6 && mod <= 1) return 'fumble';
-      if (d6Success(n, pa, m)) return hailMary ? 'inaccurate' : 'accurate';
-      return 'inaccurate';
-    },
-    outcomeKey: `pass${pa}|${safePass}|${hailMary}|${setPiece}`,
+    outcome: (n, m) => passOutcome(n, m, pa, safePass, hailMary, setPiece, rev6),
+    outcomeKey: `pass${pa}|${safePass}|${hailMary}|${setPiece}|${rev6}`,
     isSuccess: (o) => o === (hailMary ? 'inaccurate' : 'accurate'),
     skillReroll: { id: 'pass', name: 'Pass', available: canUse(p, 'pass') },
     teamReroll: true,
@@ -163,12 +195,12 @@ export function performPass(ctx: Ctx, p: Player, target: Coord, hailMary: boolea
     onFail: 'Inaccurate (Scatter 3) or Fumbled',
   });
   const outcome = res.outcome;
-  if (outcome === 'safe') {
+  if (outcome === 'safe' && useSafePass(ctx, p)) {
     ctx.emit('ball', `Safe Pass: the natural 1 is not a Fumble — ${label(p)} keeps the ball and the activation ends (no Turnover).`, { page: 135, title: 'Safe Pass' });
     act.over = true;
     return;
   }
-  if (outcome === 'fumble') {
+  if (outcome === 'fumble' || outcome === 'safe') {
     ctx.emit('ball', `Fumbled Pass! The ball bounces from ${fmt(from)}.`, R.passTest);
     ctx.setTurnover(`${label(p)} fumbled the pass`, R.turnover);
     act.over = true;
@@ -226,9 +258,7 @@ export function performPass(ctx: Ctx, p: Player, target: Coord, hailMary: boolea
   if (landing) {
     ctx.emit('ball', `The ball lands in ${fmt(landing)}.`, R.resolvePass, { landing });
     const direct = ballArrives(ctx, landing, hailMary && p.star === 'barik' ? (p.team === 'A' ? 'barikA' : 'barikB') : eq(landing, target) ? (setPiece && receiver ? 'setPiece' : 'passTarget') : 'pass');
-    // Completion (p.96): an Accurate Pass caught by a team-mate without the ball bouncing first.
-    const h0 = ballHolder(s);
-    if (direct && accurate && h0 && h0.team === p.team && h0.id !== p.id) awardSpp(ctx, p, 'completion');
+    awardPassCatch(ctx, p, accurate, direct);
   } else if (out) {
     throwIn(ctx, out.last, out.off);
   }
@@ -346,8 +376,16 @@ export function dumpOffPass(ctx: Ctx, p: Player, target: Coord): void {
   if (typeof info === 'string' || info.range !== 'quick' || p.pa === null) return;
   const receiver = playerAt(s, target);
   ctx.emit('declare', `${label(p)} dumps the ball off: a Quick Pass to ${fmt(target)}${receiver ? ` (${label(receiver)})` : ''}.`, rule, { from, target, range: 'quick' });
+  if (ffbParity(s, 4) && !animosity(ctx, p, receiver)) return;
+  if (ffbParity(s, 5)) {
+    onTheBallPass(ctx, p);
+    // The target square is fixed, but the reaction may change marking or Disturbing Presence.
+    const updated = passInfo(ctx, p, from, target, false);
+    if (typeof updated !== 'string') info.mods = updated.mods;
+  }
   const safePass = canUse(p, 'safePass');
   const pa = p.pa;
+  const rev6 = ffbParity(s, 6);
   const res = rollTest(ctx, {
     kind: 'pass',
     player: p,
@@ -355,24 +393,19 @@ export function dumpOffPass(ctx: Ctx, p: Player, target: Coord): void {
     target: pa,
     mods: info.mods,
     rule: R.passTest,
-    outcome: (n, m) => {
-      if (n === 1) return safePass ? 'safe' : 'fumble';
-      const mod = Math.max(1, Math.min(6, n + m));
-      if (n !== 6 && mod <= 1) return 'fumble';
-      return d6Success(n, pa, m) ? 'accurate' : 'inaccurate';
-    },
-    outcomeKey: `pass${pa}|${safePass}|false`,
+    outcome: (n, m) => passOutcome(n, m, pa, safePass, false, false, rev6),
+    outcomeKey: `pass${pa}|${safePass}|false|false|${rev6}`,
     isSuccess: (o) => o === 'accurate',
     skillReroll: { id: 'pass', name: 'Pass', available: canUse(p, 'pass') },
     teamReroll: false,
     proAllowed: false,
     onFail: 'Inaccurate (Scatter 3) or Fumbled',
   });
-  if (res.outcome === 'safe') {
+  if (res.outcome === 'safe' && useSafePass(ctx, p)) {
     ctx.emit('ball', `Safe Pass: ${label(p)} keeps the ball.`, { page: 135, title: 'Safe Pass' });
     return;
   }
-  if (res.outcome === 'fumble') {
+  if (res.outcome === 'fumble' || res.outcome === 'safe') {
     ctx.emit('ball', `Fumbled Dump-off! The ball bounces from ${fmt(from)} (no Turnover).`, rule);
     s.ball = { kind: 'ground', pos: { ...from } };
     bounce(ctx, from);
@@ -413,7 +446,8 @@ export function dumpOffPass(ctx: Ctx, p: Player, target: Coord): void {
       }
     }
     ctx.emit('ball', `The ball lands in ${fmt(landing)}.`, R.resolvePass, { landing });
-    ballArrives(ctx, landing, eq(landing, target) ? 'passTarget' : 'pass');
+    const direct = ballArrives(ctx, landing, eq(landing, target) ? 'passTarget' : 'pass');
+    if (ffbParity(s, 5)) awardPassCatch(ctx, p, accurate, direct);
   } else if (out) throwIn(ctx, out.last, out.off);
   checkTouchdown(ctx, false);
 }

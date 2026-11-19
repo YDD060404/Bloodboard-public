@@ -399,6 +399,6 @@ test("Scyla Anfingrimm's Fury of the Blood God: a 1 for Unchannelled Fury on a B
   void foe;
   B.give(bk);
   const hmp: PlayerActionInput = { kind: 'playerAction', playerId: 'BF', action: 'pass', path: [], passTarget: c(20, 7), hailMary: true };
-  const h = play(B.start(), hmp, [4, 1, 1, 1, 5, 5, 5, 6], { starRule: '012' });
+  const h = play(B.start(), hmp, [4, 1, 1, 1, 5, 5, 5, 6], { skill: '0', starRule: '012' });
   assert.match(texts(h.r), /Blast It!: re-rolled → D8 5, 5, 5/);
 });

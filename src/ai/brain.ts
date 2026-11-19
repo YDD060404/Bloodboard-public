@@ -899,8 +899,9 @@ export function wizardChoice(s: GameState, team: TeamId, style: AIStyle): { inpu
   const best = ok[0];
   // Keeping the spell is worth more early in the match: 1 + 3 × the share of the match's Turns still to come.
   const tph = E.rulesFor(s).turnsPerHalf;
-  const played = (s.match?.half === 2 ? tph : 0) + s.teams[team].turn;
-  const reserve = 1 + 3 * Math.max(0, 1 - played / (2 * tph));
+  const half = s.match?.half ?? 1;
+  const played = (half - 1) * tph + s.teams[team].turn;
+  const reserve = 1 + 3 * Math.max(0, 1 - played / (Math.max(2, half) * tph));
   if (!best || (best.gain as number) <= reserve) return null;
   return { input: best.input, gain: best.gain as number, why: `${best.label}: expected gain ${(best.gain as number).toFixed(1)} — more than keeping the once-per-game spell for later (${reserve.toFixed(1)}).` };
 }

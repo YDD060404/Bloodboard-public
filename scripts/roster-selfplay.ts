@@ -6,7 +6,9 @@
  * special rules) came up in the match log.
  * Usage (after `npm run build`):
  *   esbuild scripts/roster-selfplay.ts --bundle --platform=node --format=esm --outfile=build/roster-selfplay.mjs
- *   node build/roster-selfplay.mjs [firstSeed=1] [--md] [--only=snotling,vampire] [--sevens]
+ *   node build/roster-selfplay.mjs [firstSeed=1] [--md] [--only=snotling,vampire] [--sevens] [--replay]
+ * --replay: also check that every finished match replays dice-for-dice from its start (assessReplay); a mismatch is
+ * reported like an illegal input.
  */
 import * as Engine from '../src/engine/index';
 import { createMatch, decide, execute, newTeamDef, playerFromRoster, ROSTER_BY_ID, ROSTERS, SKILL_BY_ID, teamCost, validateInput, validateState, validateTeamDef, DRAFT_TEMPLATE, SEVENS_DRAFT, type ExecutionResult, type GameState, type Roster, type TeamDef, type TeamId } from '../src/engine/index';
@@ -21,6 +23,7 @@ const firstSeed = Number(args.find((a) => /^\d+$/.test(a)) ?? 1);
 const md = args.includes('--md');
 const sevens = args.includes('--sevens');
 const only = args.find((a) => a.startsWith('--only='))?.slice(7).split(',');
+const replay = args.includes('--replay');
 
 /** A playable team for any roster: non-Linemen in roster order (at most two of each, one Big Guy) while the team still fits, then Linemen. */
 function draft(r: Roster, id: string): TeamDef {
@@ -71,6 +74,7 @@ function play(a: TeamDef, b: TeamDef, seed: number): { s: GameState; steps: numb
   const cr = createMatch('tournament', a, b, { rules: 'full' }, seed);
   if (!cr.ok) throw new Error(cr.errors.join(' | '));
   let s = cr.state as GameState;
+  const initial = replay ? structuredClone(s) : null;
   const illegal: string[] = [];
   let steps = 0;
   while (s.phase !== 'fullTime' && steps < 6000) {
@@ -98,6 +102,10 @@ function play(a: TeamDef, b: TeamDef, seed: number): { s: GameState; steps: numb
       illegal.push(`state: ${v.join(' ')}`);
       break;
     }
+  }
+  if (initial) {
+    const rp = Engine.assessReplay(s, initial);
+    if (!/^replayable/.test(rp.assessment.grade)) illegal.push(`replay: ${rp.assessment.grade} ${rp.assessment.reason} ${rp.assessment.firstMismatch ?? ''}`);
   }
   return { s, steps, illegal };
 }

@@ -84,6 +84,31 @@ test('On the Ball: several players move one at a time', () => {
   assert.equal(r.state.ball.kind === 'held' && r.state.ball.playerId, 'C');
 });
 
+test('A responder held by Tentacles ends only their own On the Ball move', () => {
+  const s = base((b) => {
+    b.add('A', 'human', 'lineman', c(5, 11), { id: 'A2', extraSkills: [{ id: 'tentacles' }] });
+    b.add('B', 'orc', 'lineman', c(9, 10), { id: 'B2', extraSkills: OTB });
+  }).start();
+  asked = [];
+  const input = pass('T', [9, 7]);
+  const r = runScripted(s, input, [6, 4, 4], answerSeq([
+    ['onTheBall', 'B1'], ['onTheBall', '5,9'], ['tentacles', 'A2'],
+    ['onTheBall', 'B2'], ['onTheBall', '9,8'],
+  ], { interceptor: 'none' }));
+  assert.equal(r.status, 'completed', r.error);
+  assert.deepEqual(p(r.state, 'B1').pos, c(5, 10));
+  assert.deepEqual(p(r.state, 'B2').pos, c(9, 8));
+  assert.deepEqual(r.state.ball, { kind: 'held', playerId: 'C' });
+
+  s.options.ffbParity = 5;
+  asked = [];
+  const old = runScripted(s, input, [6, 4, 3], answerSeq([
+    ['onTheBall', 'B1'], ['onTheBall', '5,9'], ['tentacles', 'A2'],
+  ], { interceptor: 'none' }));
+  assert.equal(old.status, 'completed');
+  assert.deepEqual(p(old.state, 'B2').pos, c(9, 10));
+});
+
 test('On the Ball: passes against it are planned (no longer disabled); the preview assumes no move', () => {
   const s = base().start();
   const plan = planAction(s, pass('T', [9, 7]));

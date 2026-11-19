@@ -149,14 +149,41 @@ export function teamLabel(s: GameState, t: TeamId): string {
 }
 
 /**
- * Monstrous Mouth (p.131): is this player held by a Chomp? The condition ends
- * as soon as the chomping player no longer Marks them (checked here, so the
- * stored id may be stale).
+ * Monstrous Mouth (p.131): does the chomping player still Mark this player?
  */
 export function isChomped(s: GameState, p: Player): boolean {
-  if (!p.chompedBy || !p.pos) return false;
-  const c = findPlayer(s, p.chompedBy);
-  return !!c && hasTackleZone(c) && !!c.pos && adjacent(c.pos, p.pos);
+  const marks = p.chompedBy;
+  if (!marks) return false;
+  return typeof marks === 'string' ? stillChompedBy(s, p, marks) : marks.some((id) => stillChompedBy(s, p, id));
+}
+
+function stillChompedBy(s: GameState, p: Player, id: string): boolean {
+  const c = findPlayer(s, id);
+  return !!p.pos && !!c && hasTackleZone(c) && !!c.pos && adjacent(c.pos, p.pos);
+}
+
+export function addChomp(s: GameState, target: Player, id: string): void {
+  const marks = target.chompedBy;
+  if (!marks || !ffbParity(s, 4)) {
+    target.chompedBy = id;
+  } else if (typeof marks === 'string') {
+    if (marks !== id) target.chompedBy = [marks, id];
+  } else if (!marks.includes(id)) marks.push(id);
+}
+
+/** Once the Mark is broken, restoring it does not restore the condition. */
+export function expireChomped(s: GameState): void {
+  if (!ffbParity(s, 4)) return;
+  for (const p of s.players) {
+    const marks = p.chompedBy;
+    if (!marks) continue;
+    if (typeof marks === 'string') {
+      if (!stillChompedBy(s, p, marks)) p.chompedBy = undefined;
+    } else {
+      const remaining = marks.filter((id) => stillChompedBy(s, p, id));
+      if (remaining.length !== marks.length) p.chompedBy = remaining.length > 1 ? remaining : remaining[0];
+    }
+  }
 }
 
 /**
@@ -171,3 +198,8 @@ export function heldInPlace(s: GameState, p: Player): string | null {
 
 /** V7: does this match run the May 2026 FAQ corrections? Matches saved before them keep the earlier behaviour (replay stays exact). */
 export const faq2026 = (s: { rulesEdition?: string }): boolean => s.rulesEdition === 'faq2026';
+/**
+ * A game created by a build with this FFB-correspondence revision (GameOptions.ffbParity). Rule changes taken from FFB
+ * b53c682 apply only to such games; games saved earlier keep the behaviour they were played with, so they replay.
+ */
+export const ffbParity = (s: { options?: { ffbParity?: number } }, rev = 1): boolean => (s.options?.ffbParity ?? 0) >= rev;

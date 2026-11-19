@@ -112,6 +112,47 @@ test('Punt with Kick: the direction and the distance may each be re-rolled (the 
   assert.deepEqual(r.state.ball, { kind: 'ground', pos: c(16, 7) });
 });
 
+test('Punt can use Pro on one die during the activation (pp.133–134)', () => {
+  const s = base(undefined, ['punt', 'pro']).start();
+  const r = runScripted(s, punt('A1', 'x+'), [1, 3, 3, 3, 5], (req) => {
+    assert.equal(req.type, 'punt');
+    assert.ok(req.options.some((o) => o.id === 'pro'));
+    return 'pro';
+  });
+  assert.deepEqual(r.state.ball, { kind: 'ground', pos: c(14, 7) });
+});
+
+test('Punt allows a Team Re-roll for each die, with the direction resolved first', () => {
+  const s = base().start();
+  s.teams.A.rerolls = 2;
+  const prompts: string[] = [];
+  const r = runScripted(s, punt('A1', 'x+'), [1, 3, 1, 5, 5], (req) => {
+    prompts.push(req.prompt);
+    assert.deepEqual(req.options.map((o) => o.id), ['keep', 'team']);
+    return 'team';
+  });
+  assert.deepEqual(prompts, ['Punt direction D6 1. Re-roll it?', 'Punt distance 1. Re-roll it?']);
+  assert.deepEqual(r.state.ball, { kind: 'ground', pos: c(16, 7) });
+  assert.equal(r.state.teams.A.rerolls, 0);
+
+  s.options = { ...s.options!, ffbParity: 3 };
+  const legacy = runScripted(s, punt('A1', 'x+'), [3, 5, 5]);
+  assert.deepEqual(legacy.state.ball, { kind: 'ground', pos: c(16, 7) });
+  assert.equal(legacy.state.teams.A.rerolls, 2);
+});
+
+test('Punt re-roll sources obey Mascot, Leader, and Loner without re-rolling a die twice', () => {
+  const s = base((b) => b.add('A', 'human', 'lineman', c(5, 3), { id: 'L', extraSkills: [{ id: 'leader' }] }), ['punt', 'kick', 'loner']).start();
+  s.teams.A.leaderReroll = true;
+  s.teams.A.mascotReroll = true;
+  // Direction 1, Mascot fails on 2, Leader passes Loner on 4 and rolls direction 3.
+  // The separate distance die is 1, then Kick rolls it again for 5 without Loner.
+  const r = runScripted(s, punt('A1', 'x+'), [1, 2, 4, 3, 1, 5, 5], ['mascot', 'leader', 'reroll']);
+  assert.deepEqual(r.state.ball, { kind: 'ground', pos: c(16, 7) });
+  assert.equal(r.state.teams.A.leaderReroll, false);
+  assert.equal(r.state.teams.A.mascotReroll, false);
+});
+
 test('Punt preview: exact odds of an opponent ending with the ball', () => {
   const s = base((b) => b.add('B', 'orc', 'lineman', c(13, 7), { id: 'B2' })).start();
   const plan = planAction(s, punt('A1', 'x+'));

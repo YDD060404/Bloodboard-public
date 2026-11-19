@@ -125,6 +125,7 @@ test('cc1 exact chain: Leader, Mascot and Mascot + Captain (FAQ May 2026), Pro o
 
 test('cc1 exact chain: Catch, Loner, No Ball, Diving Catch and every arrival kind', () => {
   const { s, carrier } = crowd({ rerolls: 2 });
+  s.options.ffbParity = 3; // frozen 7.0.1 Diving Catch behavior
   carrier.skills = [...carrier.skills, { id: 'catch' }];
   s.players.find((p) => p.id === 'A3')!.skills.push({ id: 'loner', value: 4 } as never);
   s.players.find((p) => p.id === 'B3')!.skills.push({ id: 'noBall' } as never);
@@ -198,6 +199,7 @@ test('cc1 exact chain: seeded random crowded boards (rosters, stances, skills, C
     const holder = people.find((p) => p.stance === 'standing') ?? people[0];
     b.give(holder);
     const s = b.start();
+    s.options.ffbParity = 3; // frozen 7.0.1 Diving Catch behavior
     if (rnd() < 0.5) delete (s as { rulesEdition?: string }).rulesEdition; // legacy edition on about half the boards
     for (const team of ['A', 'B'] as TeamId[]) {
       if (rnd() < 0.6) { const cand = s.players.filter((p) => p.team === team && p.stance === 'standing'); if (cand.length) captain(s, pick(cand)); }

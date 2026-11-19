@@ -743,11 +743,7 @@
               "$ref": "#/$defs/TakeoverMode"
             },
             "half": {
-              "type": "number",
-              "enum": [
-                1,
-                2
-              ]
+              "$ref": "#/$defs/MatchPeriod"
             },
             "turn": {
               "type": "number"
@@ -940,6 +936,8 @@
         "onTheBall",
         "divingCatch",
         "animalSavagery",
+        "squigRageBlock",
+        "squigRageMate",
         "bloodlust",
         "plagueRidden",
         "raiseDead",
@@ -1109,6 +1107,10 @@
       "properties": {
         "rulerWidth": {
           "description": "Width of the Range Ruler in squares for the interception check (see docs).",
+          "type": "number"
+        },
+        "ffbParity": {
+          "description": "Rules-correction revision. Revision 6 adds the PA 1+ grading boundary and special-action fixes.\nEarlier games keep the behaviour under which their logs were recorded.",
           "type": "number"
         }
       },
@@ -1750,6 +1752,10 @@
             "introductory"
           ]
         },
+        "overtime": {
+          "description": "Use extra time and a penalty shoot-out when this fixture needs a winner (p.83).",
+          "type": "boolean"
+        },
         "computer": {
           "description": "A team coached by the interface's computer opponent, and its play style.\nRecorded here so a saved match reopens with the same opponent; the rules\nengine itself never reads it (the computer acts through the same inputs\nas a human coach).",
           "type": "object",
@@ -1828,6 +1834,14 @@
         "rules"
       ],
       "additionalProperties": false
+    },
+    "MatchPeriod": {
+      "type": "number",
+      "enum": [
+        1,
+        2,
+        3
+      ]
     },
     "MatchState": {
       "type": "object",
@@ -1958,11 +1972,7 @@
           "additionalProperties": false
         },
         "half": {
-          "type": "number",
-          "enum": [
-            1,
-            2
-          ]
+          "$ref": "#/$defs/MatchPeriod"
         },
         "receivedFirst": {
           "description": "The team that received in the first half (kicks in the second, p.83).",
@@ -2533,6 +2543,13 @@
           ],
           "additionalProperties": false
         },
+        "trapdoors": {
+          "description": "Treacherous Trapdoor (Prayer 1, p.143) cells given by the source of the match (e.g. a replay's trapdoor field\nmarkers). Absent: the native fixed cells drawn on the pitch (prayers.ts trapdoors()).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Coord"
+          }
+        },
         "desperate": {
           "description": "Blood Bowl Sevens Desperate Measures (Spike! 22 p.15): D8 results each team rolled, and those used.",
           "type": "object",
@@ -2595,6 +2612,22 @@
               ]
             },
             "score": {
+              "type": "object",
+              "properties": {
+                "A": {
+                  "type": "number"
+                },
+                "B": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "A",
+                "B"
+              ],
+              "additionalProperties": false
+            },
+            "penalties": {
               "type": "object",
               "properties": {
                 "A": {
@@ -2683,6 +2716,17 @@
         },
         "value": {
           "type": "number"
+        },
+        "optionalSkill": {
+          "description": "An optional skill modifier. The tested player's coach controls it by default.",
+          "type": "string"
+        },
+        "optionalTeam": {
+          "type": "string",
+          "enum": [
+            "A",
+            "B"
+          ]
         }
       },
       "required": [
@@ -3259,8 +3303,18 @@
           "type": "boolean"
         },
         "chompedBy": {
-          "description": "Monstrous Mouth (p.131): id of the player whose Chomp holds this player (while they keep Marking them).",
-          "type": "string"
+          "description": "Monstrous Mouth (p.131): ids of the players whose Chomps hold this player. A single mark is stored as a string.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
         },
         "plagueUsed": {
           "description": "Plague Ridden (p.133): already used this game.",
@@ -3280,6 +3334,10 @@
         },
         "raised": {
           "description": "Masters of Undeath (p.155): a Lineman raised during this game (its Team Roster position id).",
+          "type": "string"
+        },
+        "plagueRecruit": {
+          "description": "Plague Ridden (p.133): a new Lineman eligible for paid post-game hiring, by Team Roster position id.",
           "type": "string"
         },
         "mercenary": {
@@ -3306,11 +3364,7 @@
           "type": "object",
           "properties": {
             "half": {
-              "type": "number",
-              "enum": [
-                1,
-                2
-              ]
+              "$ref": "#/$defs/MatchPeriod"
             },
             "turn": {
               "type": "number"
@@ -3836,6 +3890,19 @@
         },
         "mvp": {
           "type": "number"
+        },
+        "perfectPassing": {
+          "description": "SPP Prayers to Nuffle 10-13 (p.143).",
+          "type": "number"
+        },
+        "dazzlingCatch": {
+          "type": "number"
+        },
+        "crowdCasualty": {
+          "type": "number"
+        },
+        "foulCasualty": {
+          "type": "number"
         }
       },
       "additionalProperties": false
@@ -4016,7 +4083,7 @@
           }
         },
         "raiseDeadUsed": {
-          "description": "Masters of Undeath (p.155): the once-per-game Raise the Dead has been used.",
+          "description": "The team's shared once-per-game raised-dead recruitment has been used: Masters of Undeath (p.155) Raise the Dead or a Plague Ridden (p.133) recruit.",
           "type": "boolean"
         },
         "briberyUsed": {
@@ -4062,11 +4129,7 @@
           "$ref": "#/$defs/TeamId"
         },
         "half": {
-          "type": "number",
-          "enum": [
-            1,
-            2
-          ]
+          "$ref": "#/$defs/MatchPeriod"
         },
         "used": {
           "type": "object",

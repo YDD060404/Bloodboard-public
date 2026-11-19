@@ -17,7 +17,7 @@ export { actionOptions, activationBlockReason, secureReason, type ActionAvailabi
 export { planAction, validateInput, exploreOutcomes, stepNode, type StepNode, type StepBranch, type StepOptions, previewDecision, POLICY_ASSUMPTIONS, type PlanResult, type OutcomeSummary, type BlockAnalysis, type PassAnalysis, type PlanOptions, type OutcomeLeaf, type ExploreOptions, type ExploreResult } from './planner';
 export type { PolicyDecider, Ctx as PlanCtx } from './context';
 export { execute, decide, describeInput, lastEvents } from './engine';
-export { newGame, newTeam, playerFromPosition, customPlayer, validatePosition, startPlay, backToSetup, nextNumber, DEFAULT_RULER_WIDTH, type PositionIssue } from './setup';
+export { FFB_PARITY, newGame, newTeam, playerFromPosition, customPlayer, validatePosition, startPlay, backToSetup, nextNumber, DEFAULT_RULER_WIDTH, type PositionIssue } from './setup';
 export { toSaveFile, parseSaveFile, validateState, newMatchId, legacyMatchId, checkCompatibility, type SaveFile, type SaveMeta, type SaveOptions, type StoredCoachContext, type SaveCompatibility } from './serialize';
 export { BUILD_FINGERPRINT } from './fingerprint';
 export { matchAnalytics, ANALYTICS_SCHEMA, type MatchAnalytics, type TeamStats, type ActivityStats } from './analytics';
@@ -28,7 +28,7 @@ export { builtinFormation, type FormationChoice } from './formation';
 export { rosterInfos, rosterScore, builtinTeam, chooseRosterBuiltin, validateBuild, violationCode, type RosterInfo, type RosterChoice, type BuildValidation, type Violation, type BuildFormat } from './lifecycle';
 export { R as RULES } from './rules';
 export * as board from './board';
-export { cloneState, findPlayer, getPlayer, playerAt, markersOf, hasTackleZone, canUse, hasSkill, ballHolder, ballSquare, label, other, onPitch, isOpen } from './state';
+export { cloneState, ffbParity, findPlayer, getPlayer, playerAt, markersOf, hasTackleZone, canUse, hasSkill, ballHolder, ballSquare, label, other, onPitch, isOpen } from './state';
 export { canScoreWithoutDice } from './turn';
 export { jumpedSquare, jumpMods, maxRushes } from './move';
 export { blockStrength, blockBlockedReason, pushesIntoCrowd, crowdPushSquares } from './block';
@@ -63,9 +63,9 @@ export {
 } from './match';
 export { MATCHED, SOURCE_TIERS, TIERS, OFFICIAL_TIERS, MEGA_STARS, MEGA_STAR_COST, isMegaStar, tierInfo, isEventTier, isTournamentTeam, skillPointAllowance, sourceTier, boughtSkillCategory, formatOfTeam, type Tier, type TierInfo, type MatchedFormat, type SkillPointUse } from './matched';
 export { LEAGUE_RULES, PETTY_CASH_TOP_UP, playerValue, teamValue, currentTeamValue, journeymenFor, preMatchFunds, purchaseCost, leagueStarReason, leagueStarOptions, leagueInducementOptions, leagueMatchTeam, computerPreMatch, type PreMatchFunds, type PreMatchPurchase } from './league';
-export { budgetsFor, fansRange, teamSkillPoints, newAllStarSquad, ALL_STAR_DEFAULTS, SEVENS_INSIGNIFICANT, usesSevensInsignificantException } from './teams';
+export { budgetsFor, fansRange, nightGoblins1150, teamSkillPoints, newAllStarSquad, ALL_STAR_DEFAULTS, SEVENS_INSIGNIFICANT, usesSevensInsignificantException } from './teams';
 export { buildTeam, autoSkills, positionValue, skillWorth, type BuildOptions } from './teambuild';
-export { MATCH_KIND_LABEL, DRAFT_TEMPLATE, SEVENS_DRAFT, draftTemplate, setVeteran, setCaptain, hasTeamCaptainRule, CAPTAIN_PAGE, groupIssues, groupRoom, teamBudget, DRAFT_BUDGETS, expectedProfile, teamLeague, teamSpecialRules, newTeamDef, playerFromRoster, starAddReason, playerFromStar, addStar, removeStar, teamCost, validateTeamDef, parseTeamDef, playerCategories, type TeamDef, type TeamPlayerDef, type TeamIssue } from './teams';
+export { MATCH_KIND_LABEL, DRAFT_TEMPLATE, SEVENS_DRAFT, draftTemplate, setVeteran, setCaptain, hasTeamCaptainRule, CAPTAIN_PAGE, groupIssues, groupRoom, teamBudget, DRAFT_BUDGETS, expectedProfile, teamLeague, teamSpecialRules, newTeamDef, playerFromRoster, starAddReason, playerFromStar, addStar, removeStar, teamCost, validateTeamDef, parseTeamDef, teamShapeErrors, playerCategories, type TeamDef, type TeamPlayerDef, type TeamIssue } from './teams';
 export { ttmRange, throwablePlayers, vomitTargets, ttmBlockedReason } from './special';
 export {
   LESSON_ORIGIN,
@@ -105,7 +105,7 @@ export {
 } from './teaching';
 export { assistReason } from './block';
 export { movementBudget, reachableSquares, safestRoute, dodgeChance, rushChance, jumpOptions, type MovementBudget, type ReachSquare, type Route, type RouteOptions, type JumpOption } from './routes';
-export { sppTotal, matchSpp, raisedDead, postGameSpp, defaultMvpNominees, applyMatchSpp, mvpEligible, matchKey, type PostGameRow } from './spp';
+export { sppTotal, matchSpp, raisedDead, postGameSpp, defaultMvpNominees, applyMatchSpp, mvpEligible, matchKey, plagueHireOffer, type PostGameRow } from './spp';
 export {
   SKILL_TABLE,
   ADVANCEMENT_COSTS,
@@ -145,7 +145,8 @@ export { INDUCEMENTS, INDUCEMENT_BY_ID, MERCENARY, DESPERATE_MEASURE, SEVENS_IND
 export { startRuleInfo, startRuleReason, startRuleTargets, type StartRuleInfo } from './starActions';
 export { WIZARD_RULE, FIREBALL_RULE, ZAP_RULE, FROG, wizardWindowOpen, wizardReason, fireballTargets, zapChance, type WizardInput } from './wizard';
 export { STARS, STAR_BY_ID, STAR_RULE, STAR_LIST_PAGE, STAR_MAX, STAR_RULES_IMPLEMENTED, starSupported, starRuleRef, playsForText, starPlaysFor, starChoiceKey, starsCost, starChoices, starOf, isStar, starReady, starMarker, type StarDef, type StarPer } from './stars';
-export { PRAYERS, PRAYER_RULE, prayersOf, hasPrayer, throwARockReason, trapdoors } from './prayers';
+export { PRAYERS, PRAYER_RULE, prayersOf, hasPrayer, throwARockReason, trapdoors, trapdoorCellsReason, withTrapdoors } from './prayers';
+export { inputShapeReason } from './inputShape';
 // V5.5: Blood Bowl Sevens Desperate Measures (Spike! Journal 22 p.15) and the Sevens Prayers to Nuffle table.
 export { DESPERATE, DESPERATE_NUMBER, DESPERATE_RULE, desperateOf, desperateLeft, razzlePairReason, type DesperateId } from './desperate';
 export { SEVENS_PRAYERS } from './prayers';

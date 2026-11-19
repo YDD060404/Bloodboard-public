@@ -276,7 +276,7 @@ export async function playMatch(cfg: MatchConfig, sink: Sink): Promise<MatchResu
     if (cfg.hooks?.onStep) cfg.hooks.onStep({ game: cfg.game, step: res.steps, team: who, kind: who ? 'move' : 'neutral', phase: s.phase, score: { A: s.teams.A.score, B: s.teams.B.score }, half: s.match?.half ?? 1, turn: { A: s.teams.A.turn, B: s.teams.B.turn }, thinkMs: lastThink, label: lastLabel, coach: who ? cfg.coaches[who].label : undefined }, s);
   }
   res.score = { A: s.teams.A.score, B: s.teams.B.score };
-  res.winner = res.score.A > res.score.B ? 'A' : res.score.B > res.score.A ? 'B' : 'draw';
+  res.winner = s.match?.result?.winner ?? (res.score.A > res.score.B ? 'A' : res.score.B > res.score.A ? 'B' : 'draw');
   res.ms = Date.now() - t0;
   if (keep) { res.replay = replay; res.finalState = s; }
   const diff = res.score.A - res.score.B;

@@ -401,9 +401,18 @@ export function useD6Edition(s: { rulesEdition?: string }): void {
 }
 
 export function clampD6(n: number): number {
-  // Upper cap only: the FAQ removed the lower bound of 1. Every test target is 2+ and a natural 1 fails regardless, so the
-  // pass/fail outcome of ordinary tests is unchanged; the modified value itself (shown, compared with 1) is now exact.
+  // May 2026 FAQ p.33 removes the lower bound of 1.
   return Math.min(6, n);
+}
+
+/** Grade a Passing Ability Test before action-specific effects such as Safe Pass or Hail Mary. */
+export function passingGrade(natural: number, target: number, modifier: number, successBeforeFumble: boolean): 'accurate' | 'inaccurate' | 'fumble' {
+  if (natural === 1) return 'fumble';
+  if (natural === 6) return 'accurate';
+  const modified = clampD6(natural + modifier);
+  // A failed test on 1 or lower fumbles. A successful PA 1+ test on a modified 1 is accurate.
+  if (modified >= target && (successBeforeFumble || modified > 1)) return 'accurate';
+  return modified <= 1 ? 'fumble' : 'inaccurate';
 }
 
 export function d6Success(natural: number, target: number, modifier: number): boolean {

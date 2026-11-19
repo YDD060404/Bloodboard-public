@@ -48,10 +48,11 @@ test('Diving Catch: a pass landing in an empty square next to the player — the
   assert.match(texts(r2), /lands in the empty square/);
 });
 
-test('Diving Catch: a failed dive bounces the ball from the landing square; a bouncing ball can never be dived for', () => {
+test('Diving Catch replay before FFB parity r4: a failed dive bounces from the landing square', () => {
   const b = base();
   b.add('A', 'human', 'lineman', c(7, 9), { id: 'L2', extraSkills: DC });
   const s = b.start();
+  s.options.ffbParity = 3;
   asked.length = 0;
   // Pass 6 to (8,7); L dives: 1 fails; bounce D8 7 (down) → (8,8), next to L2 (Diving Catch) — no dive for a bounce: it comes to rest.
   const r = runScripted(s, pass('T', [8, 7]), [6, 1, 7], answer({ divingCatch: 'L' }));
@@ -63,9 +64,14 @@ test('Diving Catch: a failed dive bounces the ball from the landing square; a bo
 test('Diving Catch: +1 to Catch a pass in the target square', () => {
   const s = base({ lAt: [9, 7] }).start();
   // Accurate pass to L in (9,7): catch 2 + 1 = 3 → success.
-  const r = runScripted(s, pass('T', [9, 7]), [6, 2]);
+  const r = runScripted(s, pass('T', [9, 7]), [6, 2], (req) => {
+    assert.equal(req.context?.skillModifier, true);
+    return req.options[0].id;
+  });
   assert.equal(r.state.ball.kind === 'held' && r.state.ball.playerId, 'L');
   assert.match(texts(r), /Diving Catch \(target square\)|\+1 Diving Catch/);
+  const declined = runScripted(s, pass('T', [9, 7]), [6, 2, 3], (req) => req.options[req.options.length - 1].id);
+  assert.notEqual(declined.state.ball.kind === 'held' && declined.state.ball.playerId, 'L');
   const s2 = base({ lAt: [9, 7], dc: false }).start();
   const r2 = runScripted(s2, pass('T', [9, 7]), [6, 2, 3], answer({}));
   assert.notEqual(r2.state.ball.kind === 'held' && r2.state.ball.playerId, 'L', 'without the Skill a 2 fails');

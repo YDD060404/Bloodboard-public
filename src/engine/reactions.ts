@@ -11,11 +11,12 @@ import { ActionStop, Ctx } from './context';
 import { d6Success } from './dice';
 import { performFoul } from './foul';
 import { goDown } from './injury';
+import { pickUpMods } from './move';
 import { dumpOffPass } from './pass';
 import { rollTest } from './roll';
 import { R } from './rules';
 import { gated } from './skills';
-import { canUse, faq2026, hasBall, hasSkill, hasTackleZone, heldInPlace, label, markersOf, playerAt } from './state';
+import { canUse, faq2026, ffbParity, hasBall, hasSkill, hasTackleZone, heldInPlace, label, playerAt } from './state';
 import type { Activation, Coord, DecisionOption, Player } from './types';
 
 export const FA_RULE = { page: 128, title: 'Foul Appearance' };
@@ -23,8 +24,9 @@ export const TRICKSTER_RULE = { page: 138, title: 'Trickster' };
 export const DUMP_OFF_RULE = { page: 128, title: 'Dump-off' };
 
 /** Foul Appearance: the acting player rolls a D6 before any other dice; on a 1 the Action is cancelled and the activation ends. */
-export function foulAppearance(ctx: Ctx, att: Player, def: Player, act: Activation, what: string): void {
-  if (!hasSkill(def, 'foulAppearance')) return;
+export function foulAppearance(ctx: Ctx, att: Player, def: Player, act: Activation, what: string, abortActivation = true): boolean {
+  if (!hasSkill(def, 'foulAppearance')) return true;
+  const failure = `the ${what} is cancelled${abortActivation ? ' and the activation ends' : ''}`;
   const fa = rollTest(ctx, {
     kind: 'foulAppearance',
     player: att,
@@ -34,20 +36,23 @@ export function foulAppearance(ctx: Ctx, att: Player, def: Player, act: Activati
     rule: FA_RULE,
     teamReroll: true,
     proAllowed: true,
-    onFail: `the ${what} is cancelled and the activation ends`,
+    onFail: failure,
   });
   if (!fa.success) {
-    ctx.emit('block', `${label(att)} is put off by ${label(def)}: the ${what} is cancelled and the activation ends.`, FA_RULE);
-    act.over = true;
-    throw new ActionStop('foul appearance');
+    ctx.emit('block', `${label(att)} is put off by ${label(def)}: ${failure}.`, FA_RULE);
+    if (abortActivation) {
+      act.over = true;
+      throw new ActionStop('foul appearance');
+    }
   }
+  return fa.success;
 }
 
 /** Trickster, then Dump-off, for the target of a Block or a Special Action aimed at them. */
-export function targetReactions(ctx: Ctx, att: Player, def: Player, opts: { trickster: boolean }): void {
+export function targetReactions(ctx: Ctx, att: Player, def: Player, opts: { trickster: boolean; dumpOff?: boolean }): void {
   if (def.team === att.team) return;
   if (opts.trickster) trickster(ctx, att, def);
-  dumpOff(ctx, def);
+  if (opts.dumpOff !== false) dumpOff(ctx, def);
   if (ctx.touchdown) throw new ActionStop('touchdown');
 }
 
@@ -79,16 +84,24 @@ function trickster(ctx: Ctx, att: Player, def: Player): void {
   }
   ctx.emit('move', `${label(def)} uses Trickster: ${fmt(from)} → ${fmt(def.pos)}.`, TRICKSTER_RULE, { playerId: def.id, from, to: def.pos });
   if (s.ball.kind === 'ground' && eq(s.ball.pos, def.pos)) {
+    if (ffbParity(s, 4) && ctx.ask({
+      type: 'skill',
+      team: def.team,
+      prompt: `${label(def)} landed on the ball using Trickster. Attempt to Pick Up the ball?`,
+      options: [{ id: 'yes', label: 'Try to pick up the ball' }, { id: 'no', label: 'Leave the ball down' }],
+      context: { skill: 'trickster' },
+      rule: TRICKSTER_RULE,
+    }) === 'no') {
+      bounce(ctx, def.pos);
+      return;
+    }
     // A pick-up out of the player's own Turn: a failure bounces the ball (no Turnover for either side).
-    const mods = markersOf(s, def.pos, def.team).length && !canUse(def, 'bigHand') ? [{ label: `Marked x${markersOf(s, def.pos, def.team).length}`, value: -markersOf(s, def.pos, def.team).length }] : [];
-    if (s.weather === 'pouringRain' && !canUse(def, 'bigHand')) mods.push({ label: 'Pouring Rain', value: -1 });
-    if (canUse(def, 'extraArms')) mods.push({ label: 'Extra Arms', value: 1 });
     const res = rollTest(ctx, {
       kind: 'pickup',
       player: def,
       label: `${label(def)} picks up the ball in ${fmt(def.pos)}`,
       target: def.ag,
-      mods,
+      mods: pickUpMods(ctx, def),
       rule: R.pickUp,
       skillReroll: { id: 'sureHands', name: 'Sure Hands', available: canUse(def, 'sureHands') },
       teamReroll: false,
@@ -120,7 +133,7 @@ function dumpOff(ctx: Ctx, def: Player): void {
         let pc = 0;
         for (let f = 1; f <= 6; f++) if (d6Success(f, q.ag, mod)) pc += 1 / 6;
         mates.push({ id: `${x},${y}`, label: `Quick Pass to ${label(q)} (${fmt(c)}, catch ${Math.round(pc * 100)}%)`, square: c });
-      } else if (!q) others.push({ id: `${x},${y}`, label: `Quick Pass to ${fmt(c)}`, square: c });
+      } else if (!q || ffbParity(s, 4)) others.push({ id: `${x},${y}`, label: `Quick Pass to ${fmt(c)}`, square: c });
     }
   if (!mates.length && !others.length) return;
   const pick = ctx.ask({
@@ -142,17 +155,31 @@ function dumpOff(ctx: Ctx, def: Player): void {
  * team's Foul Action of the Turn — interpretation, docs/RULES_COVERAGE.md);
  * they are then Placed Prone and the activation ends.
  */
-export function pileDriver(ctx: Ctx, att: Player, def: Player, act: Activation): void {
-  if (gated('pileDriver') || !canUse(att, 'pileDriver') || def.location !== 'pitch' || def.stance === 'standing' || !att.pos || !def.pos || !adjacent(att.pos, def.pos)) return;
+export function pileDriver(ctx: Ctx, att: Player, target: Player | Player[], act: Activation): void {
+  if (gated('pileDriver') || !canUse(att, 'pileDriver') || !att.pos) return;
+  const at = att.pos;
+  const targets = (Array.isArray(target) ? target : [target]).filter((q) => q.location === 'pitch' && q.stance !== 'standing' && q.pos && adjacent(at, q.pos));
+  if (!targets.length) return;
   const rule = { page: 133, title: 'Pile Driver' };
   const opts: DecisionOption[] = [
     { id: 'no', label: 'No Pile Driver' },
-    { id: 'yes', label: `Foul ${label(def)} (Pile Driver), then be Placed Prone` },
   ];
-  if (hasSkill(att, 'chainsaw')) opts.push({ id: 'chainsaw', label: `Foul ${label(def)} with the chainsaw (Pile Driver), then be Placed Prone` });
-  const c = ctx.ask({ type: 'pileDriver', team: att.team, prompt: `Pile Driver: make a free Foul on ${label(def)}? ${label(att)} is then Placed Prone and the activation ends.`, options: opts, rule });
+  const single = targets.length === 1;
+  const optionTargets = new Map<string, Player>();
+  for (const def of targets) {
+    const suffix = single ? '' : `:${def.id}`;
+    const regular = `yes${suffix}`;
+    optionTargets.set(regular, def);
+    opts.push({ id: regular, label: `Foul ${label(def)} (Pile Driver), then be Placed Prone` });
+    if (hasSkill(att, 'chainsaw')) {
+      const chainsaw = `chainsaw${suffix}`;
+      optionTargets.set(chainsaw, def);
+      opts.push({ id: chainsaw, label: `Foul ${label(def)} with the chainsaw (Pile Driver), then be Placed Prone` });
+    }
+  }
+  const c = ctx.ask({ type: 'pileDriver', team: att.team, prompt: `Pile Driver: make a free Foul on ${single ? label(targets[0]) : 'one of the knocked-down targets'}? ${label(att)} is then Placed Prone and the activation ends.`, options: opts, rule });
   if (c === 'no') return;
-  performFoul(ctx, att, def, act, { free: true, chainsaw: c === 'chainsaw' });
+  performFoul(ctx, att, optionTargets.get(c)!, act, { free: true, chainsaw: c.startsWith('chainsaw') });
   if (att.location === 'pitch' && att.stance === 'standing') goDown(ctx, att, { kind: 'placedProne', reason: 'Pile Driver' });
   act.over = true;
   throw new ActionStop('pile driver');

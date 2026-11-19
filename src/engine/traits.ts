@@ -3,17 +3,63 @@
  * and Take Root (p.137). Bone Head, Really Stupid and Unchannelled Fury are
  * in turn.ts (activationTraits), which calls these.
  */
-import { adjacent, fmt } from './board';
+import { adjacent, dist, fmt } from './board';
 import { bounce } from './ball';
 import { ActionStop, Ctx, IllegalAction } from './context';
 import { goDown, injuryRoll } from './injury';
 import { rollTest } from './roll';
 import { R } from './rules';
-import { canUse, faq2026, hasBall, hasSkill, label, pitchPlayers, skillValue } from './state';
+import { canUse, faq2026, ffbParity, hasBall, hasSkill, label, pitchPlayers, skillValue } from './state';
 import type { Activation, Coord, DecisionOption, GameState, Player } from './types';
 import { reachableSquares } from './routes';
 import { SPECIALS } from './specials';
 import { spendStar, starReady } from './stars';
+
+// The preview trait changes which Action can be declared. Page 51 covers declaration in the core rules.
+const SQUIG_RAGE_RULE = { page: 51, title: 'Action declaration: Squig Rage (Night Goblins preview)' };
+
+export function needsSquigRageRoll(s: GameState, p: Player): boolean {
+  const at = p.pos;
+  return !!at && hasSkill(p, 'squigRage') && !pitchPlayers(s, p.team).some(
+    (q) => q.id !== p.id && !!q.pos && q.stance === 'standing' && hasSkill(q, 'squigRestraint') && dist(at, q.pos) <= 3,
+  );
+}
+
+/** Resolve the pre-declaration roll without spending the originally selected Action. */
+export function squigRage(ctx: Ctx, p: Player, blockTargets: () => Player[]): Player | 'distracted' | null {
+  if (!needsSquigRageRoll(ctx.s, p)) return null;
+  const result = rollTest(ctx, {
+    kind: 'squigRage', player: p, label: `${label(p)} Squig Rage`, target: 3, mods: [],
+    rule: SQUIG_RAGE_RULE, teamReroll: true, proAllowed: true, onFail: 'must resolve Squig Rage',
+  });
+  if (result.success) return null;
+  const foes = blockTargets();
+  if (foes.length) {
+    const id = ctx.ask({
+      type: 'squigRageBlock', team: p.team, prompt: 'Squig Rage: choose an opponent to Block.',
+      options: foes.map((q) => ({ id: q.id, label: label(q), square: q.pos! })), rule: SQUIG_RAGE_RULE,
+    });
+    return foes.find((q) => q.id === id)!;
+  }
+  const mates = pitchPlayers(ctx.s, p.team).filter((q) => q.id !== p.id && q.pos && p.pos && adjacent(p.pos, q.pos));
+  if (mates.length) {
+    const id = ctx.ask({
+      type: 'squigRageMate', team: p.team, prompt: 'Squig Rage: knock down a team-mate to continue?',
+      options: [
+        ...mates.map((q) => ({ id: q.id, label: label(q), square: q.pos! })),
+        { id: 'none', label: 'Become Distracted' },
+      ], rule: SQUIG_RAGE_RULE,
+    });
+    const victim = mates.find((q) => q.id === id);
+    if (victim) {
+      goDown(ctx, victim, { kind: 'knockedDown', reason: 'Squig Rage', noTurnover: true });
+      return null;
+    }
+  }
+  p.distracted = true;
+  ctx.emit('status', `${label(p)} becomes Distracted (Squig Rage).`, SQUIG_RAGE_RULE);
+  return 'distracted';
+}
 
 export const SAVAGERY_RULE = { page: 123, title: 'Animal Savagery' };
 export const BLOODLUST_RULE = { page: 125, title: 'Bloodlust' };
@@ -30,6 +76,7 @@ export const TAKE_ROOT_RULE = { page: 137, title: 'Take Root' };
  */
 export function animalSavagery(ctx: Ctx, p: Player, act: Activation): boolean {
   const blockish = act.action === 'block' || act.action === 'blitz';
+  const startedProne = p.stance === 'prone';
   const r = rollTest(ctx, {
     kind: 'animalSavagery',
     player: p,
@@ -45,7 +92,9 @@ export function animalSavagery(ctx: Ctx, p: Player, act: Activation): boolean {
   // FAQ May 2026 p.123: after lashing out the player may complete the activation, unless the lash-out Distracted them or caused a Turnover.
   const goOn = (): boolean => {
     if (!faq2026(ctx.s)) { act.over = true; return false; } // matches started before the FAQ: the activation ends
-    if (p.distracted || ctx.turnover || p.stance !== 'standing' || p.location !== 'pitch') { act.over = true; return false; }
+    // The activation roll comes before the normal stand-up step.
+    const canStandUp = ffbParity(ctx.s, 4) && startedProne && p.stance === 'prone';
+    if (p.distracted || ctx.turnover || (p.stance !== 'standing' && !canStandUp) || p.location !== 'pitch') { act.over = true; return false; }
     return true;
   };
   const mates = pitchPlayers(ctx.s, p.team).filter((q) => q.id !== p.id && q.stance === 'standing' && adjacent(q.pos as Coord, p.pos as Coord));
@@ -212,6 +261,7 @@ export function bloodlustSettled(s: GameState, p: Player, act: Activation): bool
   if (mainPending) return false;
   const reach = mayStillMove(p, act) ? reachableSquares(s, p.id) : [];
   if (!reach.length) return true; // no more movement: bite the adjacent Thrall now, or the Turnover
+  if (ffbParity(s, 4)) return false; // An unresolved bite limits the end of an activation, not its legal movement.
   if (biteTargetAdjacent(s, p)) return false; // may keep moving and still bite at the end
   const targets = biteTargets(s, p);
   return !reach.some((r) => targets.some((q) => adjacent(q.pos as Coord, r.c)));

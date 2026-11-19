@@ -297,10 +297,10 @@ export function moveInputFor(s: GameState, playerId: string, to: Coord): ActionI
   E.usePitch(s);
   const p = s.players.find((x) => x.id === playerId);
   if (!p || !p.pos) return null;
-  if (p.pos.x === to.x && p.pos.y === to.y) return { kind: 'player', playerId, action: 'move', path: [] } as unknown as ActionInput;
+  if (p.pos.x === to.x && p.pos.y === to.y) return { kind: 'playerAction', playerId, action: 'move', path: [] };
   const route = E.safestRoute(s, playerId, to);
   if (!route) return null;
-  return { kind: 'player', playerId, action: 'move', path: route.path } as unknown as ActionInput;
+  return { kind: 'playerAction', playerId, action: 'move', path: route.path };
 }
 
 // ───────────────────────────────────────────────────────────────────────── services (registered in v2.ts)

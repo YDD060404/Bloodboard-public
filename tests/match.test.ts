@@ -7,14 +7,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   actionOptions,
+  assessReplay,
+  builtinTeam,
   createMatch,
   decide,
   defaultFormation,
   execute,
+  kickerCandidates,
   newTeamDef,
+  parseSaveFile,
   playerFromRoster,
   ROSTER_BY_ID,
   ScriptedDice,
+  toSaveFile,
   validateFormalStart,
   validatePosition,
   validateState,
@@ -519,8 +524,12 @@ test('a formal match position without a ball is rejected with an explanation; a 
 // Whole matches with random dice (smoke test of the sequence)
 // ---------------------------------------------------------------------------
 
-function playWholeMatch(seed: number, rules: 'full' | 'introductory'): GameState {
-  const r = createMatch('tournament', humans(), orcs(), { rules }, seed);
+function playWholeMatch(seed: number, rules: 'full' | 'introductory', overtime?: boolean, sevens = false): GameState {
+  const a = sevens ? builtinTeam('human', { format: 'sevens', play: 'exhibition', id: 'hum7' }) : humans();
+  const b = sevens ? builtinTeam('orc', { format: 'sevens', play: 'exhibition', id: 'orc7' }) : orcs();
+  if (!a || !b) throw new Error('could not build both teams');
+  const r = createMatch('tournament', a, b, { rules, overtime }, seed);
+  assert.ok(r.ok, r.errors.join('\n'));
   let s = r.state as GameState;
   let steps = 0;
   while (s.phase !== 'fullTime') {
@@ -535,9 +544,8 @@ function playWholeMatch(seed: number, rules: 'full' | 'introductory'): GameState
     else if (s.phase === 'kickoff' && m.pendingPhase?.type === 'quickSnap') input = { kind: 'quickSnap', moves: {} };
     else if (s.phase === 'kickoff') {
       const k = m.kicking as TeamId;
-      const cands = s.players.filter((q) => q.team === k && q.location === 'pitch' && q.pos && q.pos.x !== (k === 'A' ? 12 : 13));
-      const kicker = cands[0] ?? s.players.find((q) => q.team === k && q.location === 'pitch')!;
-      input = { kind: 'kickoff', kicker: kicker.id, target: c(k === 'A' ? 20 : 5, 7) };
+      const kicker = kickerCandidates(s, k)[0];
+      input = { kind: 'kickoff', kicker: kicker.id, target: c(k === 'A' ? (sevens ? 16 : 20) : 5, sevens ? 5 : 7) };
     } else if (s.phase === 'play' && m.pendingPhase?.type === 'charge') input = { kind: 'endCharge' };
     else if (s.phase === 'play') input = { kind: 'endTurn' };
     else input = { kind: 'nextDrive' };
@@ -545,7 +553,7 @@ function playWholeMatch(seed: number, rules: 'full' | 'introductory'): GameState
     assert.notEqual(res.status, 'illegal', `${input.kind}: ${res.error}`);
     s = res.state;
     assert.deepEqual(validateState(s), []);
-    for (const t of ['A', 'B'] as TeamId[]) assert.ok(s.players.filter((q) => q.team === t && q.location === 'pitch').length <= 11);
+    for (const t of ['A', 'B'] as TeamId[]) assert.ok(s.players.filter((q) => q.team === t && q.location === 'pitch').length <= (sevens ? 7 : 11));
     if (s.phase === 'play' && !s.match!.pendingPhase) assert.notEqual(s.ball.kind, 'none', 'the ball must be in play during Turns');
   }
   return s;
@@ -558,4 +566,101 @@ test('whole matches (end-turn only) run from pre-game to full time for many seed
     assert.equal(s.match!.half, 2);
     assert.ok(s.log.length > 20);
   }
+});
+
+test('a tied fixture requiring a winner completes every extra-time turn in both formats, then saves and replays the shoot-out', () => {
+  for (const sevens of [false, true]) {
+    const s = playWholeMatch(7, 'introductory', true, sevens);
+    assert.equal(s.match!.half, 3);
+    const turns = sevens ? 6 : 8;
+    assert.deepEqual([s.teams.A.turn, s.teams.B.turn], [turns, turns]);
+    const result = s.match!.result!;
+    assert.deepEqual(result.score, { A: 0, B: 0 });
+    assert.equal(result.penalties!.A + result.penalties!.B, 5);
+    assert.equal(result.winner, result.penalties!.A > result.penalties!.B ? 'A' : 'B');
+    const saved = parseSaveFile(JSON.stringify(toSaveFile(s, 'Knockout final')));
+    if (!saved.ok) throw new Error(saved.errors.join('\n'));
+    assert.deepEqual(saved.save.state.match!.result, result);
+    const replay = assessReplay(saved.save.state);
+    assert.equal(replay.assessment.grade, 'replayable-after-migration', replay.assessment.reason);
+  }
+});
+
+test('a touchdown on the last regulation turn can send a tied fixture to extra time without refilling re-rolls', () => {
+  let s = toKickoff();
+  s = ok(run(s, { kind: 'kickoff', kicker: kickerOf(s).id, target: c(2, 7) }, first, [5, 2, 2]));
+  s.match!.options.overtime = true;
+  s.match!.half = s.turn.half = 2;
+  s.teams.A.turn = s.teams.B.turn = 8;
+  s.teams.B.score = 1;
+  s.weather = 'blizzard';
+  s.teams.A.rerolls = 0;
+  s.teams.B.rerolls = 2;
+  s.teams.B.leaderReroll = true;
+  s.teams.B.mascotReroll = true;
+  const carrier = p(s, 'A1');
+  carrier.pos = c(24, 7);
+  s.ball = { kind: 'held', playerId: carrier.id };
+  s = ok(run(s, { kind: 'playerAction', playerId: carrier.id, action: 'move', path: [{ kind: 'step', to: c(25, 7) }] }));
+  assert.equal(s.phase, 'touchdown');
+  const ask: Answer = (req) => {
+    assert.equal(req.type, 'kickOrReceive');
+    assert.equal(req.team, 'B');
+    return 'kick';
+  };
+  s = ok(run(s, { kind: 'nextDrive' }, ask, [4, 4, 1, 6]));
+  assert.equal(s.phase, 'driveSetup');
+  assert.equal(s.match!.half, 3);
+  assert.equal(s.match!.kicking, 'B');
+  assert.deepEqual(s.match!.setupDone, { A: false, B: false });
+  assert.deepEqual([s.teams.A.turn, s.teams.B.turn], [0, 0]);
+  assert.equal(s.weather, 'blizzard');
+  assert.deepEqual([s.teams.A.rerolls, s.teams.B.rerolls], [0, 2]);
+  assert.ok(s.teams.B.leaderReroll && s.teams.B.mascotReroll);
+  for (const t of ['B', 'A'] as TeamId[]) s = ok(run(s, { kind: 'setupTeam', team: t, positions: defaultFormation(s, t) }));
+  s.match!.inducements = { A: { halflingMasterChef: 1, teamMascot: 1 }, B: {} };
+  s = ok(run(s, { kind: 'kickoff', kicker: kickerOf(s).id, target: c(2, 7) }, first, [5, 2, 2]));
+  assert.deepEqual([s.teams.A.rerolls, s.teams.B.rerolls], [0, 2]);
+  assert.equal(s.teams.A.mascotReroll, undefined);
+  assert.ok(s.teams.B.leaderReroll && s.teams.B.mascotReroll);
+});
+
+test('a lead ends regulation or extra time only once both teams are out of turns', () => {
+  for (const half of [2, 3] as const) {
+    const s = toKickoff();
+    s.match!.options.overtime = true;
+    s.match!.half = s.turn.half = half;
+    s.phase = 'touchdown';
+    s.touchdown = { team: 'A', playerId: 'A1', duringTeamTurn: 'A' };
+    s.teams.A.score = 1;
+    s.teams.A.turn = 8;
+    s.teams.B.turn = 7;
+    const early = ok(run(s, { kind: 'nextDrive' }));
+    assert.equal(early.phase, 'driveSetup');
+    assert.equal(early.match!.kicking, 'A');
+    s.teams.B.turn = 8;
+    const final = ok(run(s, { kind: 'nextDrive' }));
+    assert.equal(final.phase, 'fullTime');
+    assert.deepEqual(final.match!.result, { winner: 'A', score: { A: 1, B: 0 } });
+  }
+});
+
+test('penalties reroll both dice on ties, play all five resolved pairs and spend no team resources', () => {
+  const s = toKickoff();
+  s.match!.options.overtime = true;
+  s.match!.half = s.turn.half = 3;
+  s.teams.A.turn = s.teams.B.turn = 8;
+  s.teams.A.rerolls = 2;
+  s.teams.B.rerolls = 1;
+  s.phase = 'halfOver';
+  const finished = ok(run(s, { kind: 'nextDrive' }, () => { throw new Error('unexpected penalty decision or Team Re-roll'); }, [
+    5, 5, 1, 6, // 1, tied and won by B
+    2, 3,  // 2, B
+    1, 5,  // 3, B clinches
+    4, 1,  // 4, A
+    6, 6, 2, 1, // 5, tied and won by A
+  ]));
+  assert.deepEqual(finished.match!.result, { winner: 'B', score: { A: 0, B: 0 }, penalties: { A: 2, B: 3 } });
+  assert.deepEqual([finished.teams.A.rerolls, finished.teams.B.rerolls], [2, 1]);
+  assert.equal(finished.log[finished.log.length - 1].events.filter((e) => e.type === 'roll' && e.rule?.title === 'Penalty Shoot-out').length, 7);
 });

@@ -230,7 +230,7 @@ const TAKEOVER_LABEL: Record<TakeoverMode, string> = { activation: 'one player a
 function takeoverOver(g: GameState, c: CoachCfg): string | null {
   const t = c.takeover;
   if (!t || t.mode === 'untilBack') return null;
-  const sameTurn = g.phase === 'play' && g.turn.active === c.team && g.teams[c.team].turn === t.turn && ((g.match?.half ?? 1) === 2 ? 2 : 1) === t.half && !g.match?.pendingPhase;
+  const sameTurn = g.phase === 'play' && g.turn.active === c.team && g.teams[c.team].turn === t.turn && (g.match?.half ?? 1) === t.half && !g.match?.pendingPhase;
   if (!sameTurn) return t.mode === 'turn' ? 'the Turn is over' : 'the Turn ended';
   if (t.mode === 'activation') {
     const acted = g.log.some((e) => e.id > t.since && (e.input.kind === 'playerAction' || e.input.kind === 'endActivation' || e.input.kind === 'forgo'));
@@ -314,7 +314,7 @@ export function driveComputer(app: App) {
 }
 
 function whenLabel(g: GameState, team: TeamId): string {
-  if (g.phase === 'play') return g.match?.pendingPhase?.type === 'charge' ? 'Charge!' : `Turn ${g.teams[team].turn} · half ${g.match?.half ?? 1}`;
+  if (g.phase === 'play') return g.match?.pendingPhase?.type === 'charge' ? 'Charge!' : `Turn ${g.teams[team].turn} · ${g.match?.half === 3 ? 'extra time' : `half ${g.match?.half ?? 1}`}`;
   if (g.phase === 'driveSetup') return 'Set-up';
   if (g.phase === 'kickoff') return 'Kick-off';
   return g.phase;

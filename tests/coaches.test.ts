@@ -72,7 +72,14 @@ function playUntil(s: GameState, stop: (s: GameState) => boolean, limit = 400): 
 
 test('the bundled AI files in ai/ are exactly the registry’s bundled files, all valid', () => {
   const names = fs.readdirSync('ai').filter((n: string) => /\.(json|js)$/.test(n)).sort();
-  assert.deepEqual(names, ['bloodboard-balanced.json', 'hopeful-1-5-9-gpt.js']);
+  // Unified 0.2.0 release contract: the active AI files recorded (with SHA-256) in verification/INSTALL-RECEIPT.json —
+  // Balanced, Hopeful 1.5.9-GPT and Hopeful S4.37U (also RELEASE_COACH_IDS in src/ui/computer.ts). Exact list and bytes.
+  const receipt = JSON.parse(fs.readFileSync('verification/INSTALL-RECEIPT.json', 'utf8'));
+  assert.equal(receipt.version, '0.2.0');
+  assert.deepEqual(names, Object.keys(receipt.activeAI).sort());
+  assert.deepEqual(names, ['bloodboard-balanced.json', 'hopeful-1-5-9-gpt.js', 'hopeful-2-5-s4-37u-c-unified.js']);
+  const sha = (n: string) => require('node:crypto').createHash('sha256').update(fs.readFileSync(`ai/${n}`)).digest('hex');
+  for (const n of names) assert.equal(sha(n), receipt.activeAI[n], `ai/${n} is the released file`);
   for (const f of BUNDLED_FILES) {
     const text = fs.readFileSync(`ai/${f.id}.json`, 'utf8');
     assert.deepEqual(JSON.parse(text), f, `ai/${f.id}.json matches BUNDLED_FILES`);

@@ -4,9 +4,11 @@
  * For each Prayer a team bought, roll a D16 in the pre-game (re-rolling results the team already has);
  * the effects last until the end of the game. Players selected by a Prayer are never Star Players. "Randomly select" is a die roll; "Select" is the coach's choice.
  *
- * In Bloodboard Inducements are bought by Tournament / Exhibition teams, which earn no Star Player
- * Points — so the four SPP Prayers (Perfect Passing, Dazzling Catching, Fan Interaction, Fouling
- * Frenzy) are recorded and shown but change nothing in those matches.
+ * The four SPP Prayers (10 Perfect Passing, 11 Dazzling Catching, 12 Fan Interaction, 13 Fouling Frenzy) are
+ * credited as their own SPP tally kinds (advancement.ts SPP_AWARD) in League matches, which record Star Player
+ * Points; Tournament / Exhibition teams earn none, so there they change nothing. Native lifetime: every Prayer stays
+ * in match.prayers for the whole game — FFB b53c682 declares every bb2025 Prayer UNTIL_END_OF_GAME (Prayer.java); its full
+ * deactivation chain and historical builds are not verified here.
  */
 import type { Ctx } from './context';
 import { hasSkill, label, other, pitchPlayers } from './state';
@@ -14,9 +16,12 @@ import type { GameState, Player, RuleRef, TeamId } from './types';
 import { SKILL_TABLE, skillCategory } from './advancement';
 import { SKILL_BY_ID } from './skills';
 import { ROSTER_BY_ID } from './rosters';
+import { RULESETS } from './variant';
 
 export const PRAYER_RULE: RuleRef = { page: 143, title: 'Prayers to Nuffle' };
 
+// The texts are written into the pre-game log and compared when a saved match is replayed, so they are kept verbatim.
+// Throw a Rock's actual timing/targets (between two Turns, Standing opponents) are in throwARockReason / match.ts.
 export const PRAYERS: Record<number, { name: string; text: string }> = {
   1: { name: 'Treacherous Trapdoor', text: 'Each time a player from either team enters a Trapdoor square, roll a D6: on a 1 the player falls through (an Injury Roll as if Pushed into the Crowd; the ball Bounces from the Trapdoor).' },
   2: { name: 'Friends with the Ref', text: 'When you Argue the Call, a 5 or 6 keeps the player.' },
@@ -136,10 +141,11 @@ function applyPrayer(ctx: Ctx, team: TeamId, n: number): void {
       ctx.emit('roll', `Bad Habits: D3 ${k} opposition players.`, PRAYER_RULE);
       const done: string[] = [];
       for (let i = 0; i < k; i++) {
-        const p = randomPlayer(ctx, playing(s, opp).filter((q) => !done.includes(q.id)), team, 'Bad Habits');
+        // Only players WITHOUT Loner (a prayer never replaces a skill the player has — a Loner (3+)/(4+) player would
+        // otherwise be improved by the opponent's prayer; FFB b53c682 bb2025 Prayer.java 66: "... without Loner gain Loner (2+)").
+        const p = randomPlayer(ctx, playing(s, opp).filter((q) => !done.includes(q.id) && !hasSkill(q, 'loner')), team, 'Bad Habits');
         if (!p) break;
         done.push(p.id);
-        p.skills = p.skills.filter((x) => x.id !== 'loner');
         p.skills.push({ id: 'loner', value: 2 });
         ctx.emit('status', `Bad Habits: ${label(p)} gains Loner (2+) for the game.`, PRAYER_RULE, { playerId: p.id });
       }
@@ -182,18 +188,65 @@ function applyPrayer(ctx: Ctx, team: TeamId, n: number): void {
   }
 }
 
-/** Throw a Rock (Prayer 14): can `team` use it now (start of its Turn, not used yet)? */
+/**
+ * Throw a Rock (Prayer 14): can `team` use it now (between two Turns, not used yet)?
+ * FFB b53c682 bb2025: StepEndFeeding (92-112) pushes the END_OF_OWN_TURN and END_OF_OPPONENT_TURN inducement phases
+ * whenever a REGULAR Turn ends — with no end-of-half condition; StepInitInducement (122, 157-165) offers SPELL and
+ * THROW_ROCK there unless UtilServerSteps.checkTouchdown (96-114: a Standing ball carrier in the opposing End Zone) is
+ * true; checkEndOfHalf (116-119) is a separate method it does not call. Natively:
+ *  - the gap between two Turns (turn.betweenTurns: from the end of a Turn until the next Turn's first activation; not
+ *    open at the start of a Drive), for either team, in play;
+ *  - the end of the last Turn of a half (phase 'halfOver', before the half transition) — the same END_OF_* phases;
+ *  - NOT the 'touchdown' phase: whether checkTouchdown is still true when those phases run depends on the step order
+ *    around StepEndTurn (which clears the ball, 382-383), not supplied — kept closed (consumer gate).
+ */
 export function throwARockReason(s: GameState, team: TeamId): string | null {
   if (!hasPrayer(s, team, 14)) return `${s.teams[team].name} did not receive Throw a Rock.`;
   if (s.teams[team].induceUsed?.throwARock) return 'Throw a Rock is used once per game.';
-  if (s.phase !== 'play' || s.match?.pendingPhase || s.turn.active !== team) return 'Throw a Rock is used at the start of one of your Turns (p.143).';
-  if (s.turn.activation || s.players.some((p) => p.team === team && p.activated)) return 'Throw a Rock is used before any player is activated (p.143).';
-  if (!pitchPlayers(s, other(team)).length) return 'No opposition player is on the pitch.';
+  const halfEnd = s.phase === 'halfOver' && s.turn.betweenTurns && !s.pending;
+  if (!halfEnd) {
+    if (s.phase !== 'play' || s.match?.pendingPhase || s.pending || !s.turn.betweenTurns) return 'Throw a Rock is used at the end of a Turn, before the next Turn begins (not after a Touchdown).';
+    if (s.turn.activation || s.players.some((p) => p.team === s.turn.active && p.activated)) return 'Throw a Rock is used before the next Turn\'s first activation.';
+  }
+  // FFB b53c682 StepThrowARock (82-89): only opposition players on the pitch that are not Prone or Stunned; none → no use.
+  if (!pitchPlayers(s, other(team)).some((p) => p.stance === 'standing')) return 'No Standing opposition player is on the pitch.';
   return null;
 }
 
-/** Trapdoor squares of the current pitch (one in a Wide Zone of each half, drawn on the pitch, p.23; Sevens p.7). */
+/**
+ * Trapdoor squares of the current match: the cells the source provided (match.trapdoors, see withTrapdoors) or else
+ * the native fixed squares (one in a Wide Zone of each half, drawn on the pitch, p.23; Sevens p.7).
+ */
 export function trapdoors(s: GameState): Array<{ x: number; y: number }> {
+  if (s.match?.trapdoors) return s.match.trapdoors.map((t) => ({ x: t.x, y: t.y }));
+  return nativeTrapdoors(s);
+}
+
+/** Why `cells` cannot be this match's Trapdoor squares (null: they can): a match, 1+ distinct integer squares on the pitch. */
+export function trapdoorCellsReason(s: GameState, cells: ReadonlyArray<{ x: number; y: number }>): string | null {
+  if (!s.match) return 'Trapdoor cells belong to a match (state.match).';
+  if (!Array.isArray(cells) || !cells.length) return 'Give at least one Trapdoor cell.';
+  const { w: W, h: H } = RULESETS[s.variant === 'sevens' ? 'sevens' : 'standard'].pitch;
+  const seen = new Set<string>();
+  for (const c of cells) {
+    if (!c || !Number.isInteger(c.x) || !Number.isInteger(c.y) || c.x < 0 || c.y < 0 || c.x >= W || c.y >= H) return `Trapdoor cell ${JSON.stringify(c)} is not a square on the pitch.`;
+    const k = `${c.x},${c.y}`;
+    if (seen.has(k)) return `Trapdoor cell ${k} is given twice.`;
+    seen.add(k);
+  }
+  return null;
+}
+
+/** A copy of `s` whose Trapdoor squares are the source-provided `cells` (throws if they are invalid). */
+export function withTrapdoors(s: GameState, cells: ReadonlyArray<{ x: number; y: number }>): GameState {
+  const why = trapdoorCellsReason(s, cells);
+  if (why) throw new Error(why);
+  const out = structuredClone(s);
+  out.match!.trapdoors = cells.map((c) => ({ x: c.x, y: c.y }));
+  return out;
+}
+
+function nativeTrapdoors(s: GameState): Array<{ x: number; y: number }> {
   return s.variant === 'sevens'
     ? [
         { x: 5, y: 1 },

@@ -57,7 +57,7 @@ function profileContext(s: GameState, team: TeamId): ProfileContext {
   return {
     scoreDiff: s.teams[team].score - s.teams[opp].score,
     turnsLeft: Math.max(0, per - s.teams[team].turn),
-    half: (s.match?.half ?? 1) === 2 ? 2 : 1,
+    half: (s.match?.half ?? 1) > 1 ? 2 : 1,
     possession: holder ? (holder.team === team ? 'us' : 'them') : 'loose',
     format: s.variant === 'sevens' ? 'sevens' : 'standard',
   };

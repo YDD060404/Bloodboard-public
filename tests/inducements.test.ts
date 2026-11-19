@@ -188,6 +188,22 @@ test("Blitzer's Best Kegs and Josef Bugman: +1 each to recover a Knocked-out pla
   assert.equal(p(r.state, ko.id).location, 'reserves');
 });
 
+test("KO recovery: a natural 1 never recovers, whatever the Kegs / Bugman bonus (FFB b53c682 isRecoveringFromKnockout); games saved earlier keep 1+bonus ≥ 4", () => {
+  const s0 = toPlay(HUM({ ind: { blitzersBestKeg: 2, josefBugman: 1 } }), ORC(), 7);
+  for (const legacy of [false, true]) {
+    const s = structuredClone(s0);
+    if (legacy) delete s.options.ffbParity;
+    const ko = s.players.find((q) => q.team === 'A' && q.location === 'pitch')!;
+    ko.location = 'ko';
+    ko.pos = null;
+    s.phase = 'halfOver';
+    // KO roll 1 (+2 Kegs +1 Bugman = 4).
+    const r = run(s, { kind: 'nextDrive' }, undefined, [1, 2, 2, 2, 2, 2, 2]);
+    assert.notEqual(r.status, 'illegal', r.error);
+    assert.equal(p(r.state, ko.id).location, legacy ? 'reserves' : 'ko', legacy ? 'legacy game' : 'new game');
+  }
+});
+
 test('Team Mascot (p.144): an extra Team Re-roll each half — 4+ to use it, 1-3 lost for the half and another Team Re-roll may be used', () => {
   const s0 = toPlay(HUM({ ind: { teamMascot: 1 }, rerolls: 1 }), ORC(), 9);
   assert.equal(s0.teams.A.mascotReroll, true);

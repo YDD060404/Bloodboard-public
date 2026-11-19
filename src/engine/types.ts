@@ -77,8 +77,8 @@ export interface Player {
   doped?: 'st' | 'ag';
   /** Take Root (p.137): cannot move, be Pushed Back or Follow-up until Knocked Down, Placed Prone or the Drive ends. */
   rooted?: boolean;
-  /** Monstrous Mouth (p.131): id of the player whose Chomp holds this player (while they keep Marking them). */
-  chompedBy?: string;
+  /** Monstrous Mouth (p.131): ids of the players whose Chomps hold this player. A single mark is stored as a string. */
+  chompedBy?: string | string[];
   /** Plague Ridden (p.133): already used this game. */
   plagueUsed?: boolean;
   /** Blood Bowl Sevens Veteran (Spike! 22 p.13): its once-per-game re-roll is 'ready' or 'used'. */
@@ -87,6 +87,8 @@ export interface Player {
   captain?: boolean;
   /** Masters of Undeath (p.155): a Lineman raised during this game (its Team Roster position id). */
   raised?: string;
+  /** Plague Ridden (p.133): a new Lineman eligible for paid post-game hiring, by Team Roster position id. */
+  plagueRecruit?: string;
   /** Mercenary Player (Inducement, p.147): hired for this game (Loner (4+) added). */
   mercenary?: boolean;
   /** Journeyman for this game only (Riotous Rookies, p.145): a roster Lineman with Loner (4+). */
@@ -96,7 +98,7 @@ export interface Player {
   /** Star Player special rule uses: markers of when it was used ('game', 'h1', 'd3', 'a…' — see stars.ts). */
   starUsed?: string[];
   /** Estelle la Veneaux's Baleful Hex (p.198): cannot be activated during this Turn of their team. */
-  hexed?: { half: 1 | 2; turn: number };
+  hexed?: { half: MatchPeriod; turn: number };
   /** Grak's I'll Carry You (p.200): Crumbleberry is carried by this player (off the pitch until set down). */
   carriedBy?: string;
   /** Where the carried player was picked up (fallback for setting them down). */
@@ -133,7 +135,7 @@ export interface TeamState {
   /** Match play: the team's League and team special rules (pp.152-155), for display and the rules that use them. */
   league?: string;
   specialRules?: string[];
-  /** Masters of Undeath (p.155): the once-per-game Raise the Dead has been used. */
+  /** The team's shared once-per-game raised-dead recruitment has been used: Masters of Undeath (p.155) Raise the Dead or a Plague Ridden (p.133) recruit. */
   raiseDeadUsed?: boolean;
   /** Bribery and Corruption (p.154): the once-per-game re-roll of a 1 to Argue the Call has been used. */
   briberyUsed?: boolean;
@@ -200,7 +202,7 @@ export interface Activation {
 
 export interface TurnState {
   active: TeamId;
-  half: 1 | 2;
+  half: MatchPeriod;
   used: {
     blitz: boolean;
     pass: boolean;
@@ -343,6 +345,11 @@ export interface PendingAction {
 export interface GameOptions {
   /** Width of the Range Ruler in squares for the interception check (see docs). */
   rulerWidth: number;
+  /**
+   * Rules-correction revision. Revision 6 adds the PA 1+ grading boundary and special-action fixes.
+   * Earlier games keep the behaviour under which their logs were recorded.
+   */
+  ffbParity?: number;
 }
 
 export interface GameState {
@@ -403,10 +410,12 @@ export interface CoachRef {
    * A temporary coaching takeover of a human-coached team: for one player activation, for the rest of the Turn, or
    * until the human takes control back. `half`/`turn`: when it began; `since`: the log id of the change.
    */
-  takeover?: { mode: TakeoverMode; half: 1 | 2; turn: number; since: number };
+  takeover?: { mode: TakeoverMode; half: MatchPeriod; turn: number; since: number };
 }
 
 export type TakeoverMode = 'activation' | 'turn' | 'untilBack';
+
+export type MatchPeriod = 1 | 2 | 3;
 
 export interface MatchOptions {
   /**
@@ -415,6 +424,8 @@ export interface MatchOptions {
    * Perfect Conditions, no Kick-off Event.
    */
   rules: 'full' | 'introductory';
+  /** Use extra time and a penalty shoot-out when this fixture needs a winner (p.83). */
+  overtime?: boolean;
   /**
    * A team coached by the interface's computer opponent, and its play style.
    * Recorded here so a saved match reopens with the same opponent; the rules
@@ -480,7 +491,7 @@ export interface MatchState {
   assistantCoaches: Record<TeamId, number>;
   cheerleaders: Record<TeamId, number>;
   fanFactor?: Record<TeamId, number>;
-  half: 1 | 2;
+  half: MatchPeriod;
   /** The team that received in the first half (kicks in the second, p.83). */
   receivedFirst?: TeamId;
   /** Kicking team of the current Drive. */
@@ -512,10 +523,15 @@ export interface MatchState {
   wisdomAsked?: TeamId[];
   /** Prayers to Nuffle each team received in the pre-game (D16 results, p.143; Sevens D8 results mapped to them). */
   prayers?: Record<TeamId, number[]>;
+  /**
+   * Treacherous Trapdoor (Prayer 1, p.143) cells given by the source of the match (e.g. a replay's trapdoor field
+   * markers). Absent: the native fixed cells drawn on the pitch (prayers.ts trapdoors()).
+   */
+  trapdoors?: Coord[];
   /** Blood Bowl Sevens Desperate Measures (Spike! 22 p.15): D8 results each team rolled, and those used. */
   desperate?: Record<TeamId, number[]>;
   desperateUsed?: Record<TeamId, number[]>;
-  result?: { winner: TeamId | null; score: Record<TeamId, number> };
+  result?: { winner: TeamId | null; score: Record<TeamId, number>; penalties?: Record<TeamId, number> };
   /**
    * Star Player Points earned in this match (p.96), by player id: counts of
    * Completions, Throw Team-mate Superb Throws landed, safe landings,
@@ -538,6 +554,11 @@ export interface SppTally {
   casualty?: number;
   touchdown?: number;
   mvp?: number;
+  /** SPP Prayers to Nuffle 10-13 (p.143). */
+  perfectPassing?: number;
+  dazzlingCatch?: number;
+  crowdCasualty?: number;
+  foulCasualty?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -644,7 +665,7 @@ export type MatchInput =
   | { kind: 'dwarfenWisdom'; positions: Record<string, Coord> }
   /** Weather Mage (Inducement, p.144): at the start of one of the team's Turns, roll on the Weather Table with a modifier −2…+2. */
   | { kind: 'weatherMage'; team: TeamId; modifier: number }
-  /** Throw a Rock (Prayer to Nuffle 14, p.143): at the start of one of the team's Turns, a random opposition player is Knocked Down on 4+. */
+  /** Throw a Rock (Prayer to Nuffle 14, p.143): between two Turns (either team's), a random opposition player is Knocked Down on 4+. */
   | { kind: 'throwARock'; team: TeamId }
   /** End of Drive sequence and the next Drive / half / full time (p.82-83). */
   | { kind: 'nextDrive' }
@@ -704,6 +725,8 @@ export type DecisionType =
   | 'onTheBall'
   | 'divingCatch'
   | 'animalSavagery'
+  | 'squigRageBlock'
+  | 'squigRageMate'
   | 'bloodlust'
   | 'plagueRidden'
   | 'raiseDead'

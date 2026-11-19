@@ -47,7 +47,7 @@ function teamEditor(app: App, t: TeamId) {
       },
     },
     h('option', { value: '' }, '— none (custom) —'),
-    E.ROSTERS.map((r) => h('option', { value: r.id, selected: tm.rosterId === r.id }, `${r.name} (p.${r.page})`)),
+    E.ROSTERS.map((r) => h('option', { value: r.id, selected: tm.rosterId === r.id }, r.preview ? `${r.name} (preview)` : `${r.name} (p.${r.page})`)),
   );
   return h(
     'div',
@@ -79,7 +79,7 @@ function palette(app: App) {
       h(
         'div',
         { class: 'palette' },
-        h('div', { class: 'small muted' }, `Add to ${tm.name} (${r.name} roster, p.${r.page}) — pick, then click empty squares:`),
+        h('div', { class: 'small muted' }, `Add to ${tm.name} (${r.name} roster, ${r.preview ? "preview" : "p." + r.page}) — pick, then click empty squares:`),
         h(
           'div',
           { class: 'palbtns' },

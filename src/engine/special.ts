@@ -5,21 +5,22 @@
  * code. Projectile Vomit and the other Special Actions are in specials.ts.
  */
 import { adjacent, add, eq, facingDirection, FACING_LABEL, fmt, inBounds, passRange, RANGE_LABEL, type PassRange } from './board';
-import { performTargetedSpecial } from './specials';
+import { performTargetedSpecial, rerollTemplateDie } from './specials';
 import { awardSpp } from './spp';
 import { ballDisplacedBy, bounce, checkTouchdown, disturbingPresenceMods, scatterPath, throwIn } from './ball';
 import { ActionStop, Ctx, IllegalAction, type Mod } from './context';
-import { clampD6, d6Success } from './dice';
+import { passingGrade } from './dice';
 import { crowdInjury, goDown, injuryRoll } from './injury';
 import { rollTest } from './roll';
 import { R } from './rules';
 import { gated } from './skills';
-import { canUse, faq2026, getPlayer, hasBall, hasSkill, heldInPlace, label, markersOf, pitchPlayers, playerAt } from './state';
+import { canUse, faq2026, ffbParity, getPlayer, hasBall, hasSkill, heldInPlace, label, markersOf, pitchPlayers, playerAt } from './state';
 import type { Activation, Coord, Facing, GameState, Player } from './types';
 
 export const TTM_RULE = { page: 76, title: 'Throw Team-mate Actions' };
 const TTM_RANGE_RULE = { page: 77, title: 'Throw Team-mate: Measure Range / Test for Accuracy' };
 const TTM_LAND_RULE = { page: 78, title: 'Throw Team-mate: Landing' };
+const BULLSEYE_RULE = { page: 126, title: 'Bullseye' };
 export const PV_RULE = { page: 133, title: 'Projectile Vomit' };
 
 // ---------------------------------------------------------------------------
@@ -56,7 +57,7 @@ export function ttmMods(ctx: Ctx | { s: GameState }, p: Player, from: Coord, ran
   if (m) mods.push({ label: `Marked x${m}`, value: -m });
   if (ctx.s.weather === 'verySunny') mods.push({ label: 'Very Sunny', value: -1 });
   mods.push(...disturbingPresenceMods(ctx, { ...p, pos: from }));
-  if (canUse(p, 'strongArm')) mods.push({ label: 'Strong Arm', value: 1 });
+  if (canUse(p, 'strongArm')) mods.push({ label: 'Strong Arm', value: 1, optionalSkill: 'strongArm' });
   return mods;
 }
 
@@ -90,6 +91,8 @@ export function performThrowTeamMate(ctx: Ctx, p: Player, thrownId: string, targ
   act.ballActionDone = true;
   const carried = hasBall(s, thrown);
   const wasDown = thrown.stance !== 'standing' || thrown.distracted;
+  const checkFlightStance = ffbParity(s, 4);
+  const kicker = kick && checkFlightStance && canUse(p, 'violentInnovator') ? p : undefined;
   const verb = kick ? 'Kick' : 'Throw';
   ctx.emit('declare', kick ? `${label(p)} kicks ${label(thrown)} (Kick Team-mate, ${range === 'quick' ? 'Quick' : 'Short'} range) at ${fmt(target)}.` : `${label(p)} picks up ${label(thrown)} for a ${range === 'quick' ? 'Quick' : 'Short'} Throw at ${fmt(target)}.`, kick ? KTM_RULE : TTM_RULE, { from, target, range, thrown: thrown.id });
 
@@ -144,6 +147,7 @@ export function performThrowTeamMate(ctx: Ctx, p: Player, thrownId: string, targ
   let quality = 'fumble' as 'superb' | 'subpar' | 'fumble';
   if (!fumbled) {
     const pa = p.pa as number;
+    const rev6 = ffbParity(s, 6);
     const res = rollTest(ctx, {
       kind: 'ttm',
       player: p,
@@ -152,11 +156,10 @@ export function performThrowTeamMate(ctx: Ctx, p: Player, thrownId: string, targ
       mods: ttmMods(ctx, p, from, range),
       rule: TTM_RANGE_RULE,
       outcome: (n, m) => {
-        if (n === 1) return 'fumble';
-        if (n !== 6 && clampD6(n + m) <= 1) return 'fumble';
-        return d6Success(n, pa, m) ? 'superb' : 'subpar';
+        const grade = passingGrade(n, pa, m, rev6);
+        return grade === 'accurate' ? 'superb' : grade === 'inaccurate' ? 'subpar' : 'fumble';
       },
-      outcomeKey: `ttm${pa}`,
+      outcomeKey: `ttm${pa}|${rev6}`,
       isSuccess: (o) => o === 'superb',
       teamReroll: true,
       proAllowed: true,
@@ -183,7 +186,6 @@ export function performThrowTeamMate(ctx: Ctx, p: Player, thrownId: string, targ
   }
 
   // The thrown player leaves their square and is in the air.
-  const start = thrown.pos as Coord;
   thrown.location = 'reserves';
   thrown.pos = null;
   let flight: Flight;
@@ -193,10 +195,10 @@ export function performThrowTeamMate(ctx: Ctx, p: Player, thrownId: string, targ
     const r = ctx.roll({ dice: [8], interpret: ([d]) => scatterPath(from, [d]), cacheKey: `bounce|${from.x},${from.y}` });
     flight = r.value;
     ctx.emit('move', `${label(thrown)} bounces (D8: ${r.faces[0]}) ${'land' in flight ? `to ${fmt(flight.land)}` : 'off the pitch'}.`, R.scatter, { thrown: thrown.id });
-  } else if (quality === 'superb' && canUse(p, 'bullseye')) {
+  } else if (quality === 'superb' && useBullseye(ctx, p, target)) {
     flight = { land: target };
-    ctx.emit('move', `Superb Throw with Bullseye: ${label(thrown)} lands in the target square ${fmt(target)} without scattering.`, { page: 126, title: 'Bullseye' }, { thrown: thrown.id });
-  } else if ((swooped = swoopChoice(ctx, thrown, target))) {
+    ctx.emit('move', `Superb Throw with Bullseye: ${label(thrown)} lands in the target square ${fmt(target)} without scattering.`, BULLSEYE_RULE, { thrown: thrown.id });
+  } else if ((!checkFlightStance || !wasDown) && (swooped = swoopChoice(ctx, thrown, target))) {
     flight = swoopFlight(ctx, thrown, target, swooped);
   } else {
     const r = ctx.roll({ dice: [8, 8, 8], interpret: (faces) => scatterPath(target, faces), cacheKey: `scatter3|${target.x},${target.y}` });
@@ -215,7 +217,7 @@ export function performThrowTeamMate(ctx: Ctx, p: Player, thrownId: string, targ
   // Deeproot Strongbranch's Reliable (p.197): after his Fumbled Throw the thrown player Bounces as normal but lands safely.
   const reliable = quality === 'fumble' && p.star === 'deeproot' && !kick;
   if (reliable) ctx.emit('status', `Reliable (Deeproot Strongbranch): ${label(thrown)} bounces but will land safely.`, { page: 197, title: 'Deeproot Strongbranch: Reliable' }, { playerId: p.id, star: 'deeproot' });
-  const landed = land(ctx, thrown, flight, landMods, wasDown, carried, start, 0, !!swooped, reliable);
+  const landed = land(ctx, thrown, flight, landMods, wasDown, carried, 0, !!swooped, reliable, kicker);
   // Star Player Points (p.96): a Superb Throw landed safely (thrower), any safe landing (thrown player).
   if (landed) {
     awardSpp(ctx, thrown, 'landing');
@@ -226,6 +228,19 @@ export function performThrowTeamMate(ctx: Ctx, p: Player, thrownId: string, targ
 
 export const KTM_RULE = { page: 130, title: 'Kick Team-mate' };
 const SWOOP_RULE = { page: 137, title: 'Swoop' };
+
+function useBullseye(ctx: Ctx, p: Player, target: Coord): boolean {
+  if (!canUse(p, 'bullseye')) return false;
+  if (!ffbParity(ctx.s, 4)) return true;
+  return ctx.ask({
+    type: 'skill',
+    team: p.team,
+    prompt: `Use Bullseye to land in ${fmt(target)} without scattering?`,
+    options: [{ id: 'use', label: 'Use Bullseye', square: target }, { id: 'no', label: 'Scatter as normal' }],
+    rule: BULLSEYE_RULE,
+    context: { skill: 'bullseye' },
+  }) === 'use';
+}
 
 /** Swoop: a thrown player may choose not to Scatter and travel with the Throw-in Template instead. Returns the facing, or false. */
 function swoopChoice(ctx: Ctx, thrown: Player, target: Coord): Facing | false {
@@ -244,18 +259,32 @@ function swoopChoice(ctx: Ctx, thrown: Player, target: Coord): Facing | false {
 }
 
 function swoopFlight(ctx: Ctx, thrown: Player, from: Coord, facing: Facing): Flight {
-  const r = ctx.roll({ dice: [6, 6], interpret: ([d, n]) => ({ d, n }), cacheKey: 'swoop' });
-  const dir = facingDirection(facing, r.value.d);
+  let direction: number;
+  let distance: number;
+  if (ffbParity(ctx.s, 5)) {
+    const rollDirection = () => ctx.roll({ dice: [6], interpret: ([n]) => n, cacheKey: 'swoopDirection' }).value;
+    const initialDirection = rollDirection();
+    ctx.emit('roll', `Swoop direction: D6 ${initialDirection}.`, SWOOP_RULE);
+    direction = rerollTemplateDie(ctx, thrown, 'swoop', SWOOP_RULE, 'direction', initialDirection, rollDirection);
+    const rollDistance = () => ctx.roll({ dice: [6], interpret: ([n]) => n, cacheKey: 'swoopDistance' }).value;
+    const initialDistance = rollDistance();
+    ctx.emit('roll', `Swoop distance: D6 ${initialDistance} squares.`, SWOOP_RULE);
+    distance = rerollTemplateDie(ctx, thrown, 'swoop', SWOOP_RULE, 'distance', initialDistance, rollDistance);
+  } else {
+    const roll = ctx.roll({ dice: [6, 6], interpret: ([d, n]) => ({ direction: d, distance: n }), cacheKey: 'swoop' });
+    ({ direction, distance } = roll.value);
+  }
+  const dir = facingDirection(facing, direction);
   let cur = from;
-  for (let i = 0; i < r.value.n; i++) {
+  for (let i = 0; i < distance; i++) {
     const next = add(cur, dir);
     if (!inBounds(next)) {
-      ctx.emit('move', `${label(thrown)} swoops (D6 ${r.value.d}, ${r.value.n} squares) off the pitch after ${fmt(cur)}.`, SWOOP_RULE, { thrown: thrown.id });
+      ctx.emit('move', `${label(thrown)} swoops (D6 ${direction}, ${distance} squares) off the pitch after ${fmt(cur)}.`, SWOOP_RULE, { thrown: thrown.id });
       return { last: cur, off: next };
     }
     cur = next;
   }
-  ctx.emit('move', `${label(thrown)} swoops from ${fmt(from)} (D6 ${r.value.d}, ${r.value.n} squares) → ${fmt(cur)}.`, SWOOP_RULE, { thrown: thrown.id });
+  ctx.emit('move', `${label(thrown)} swoops from ${fmt(from)} (D6 ${direction}, ${distance} squares) → ${fmt(cur)}.`, SWOOP_RULE, { thrown: thrown.id });
   return { land: cur };
 }
 
@@ -270,7 +299,7 @@ function intoCrowd(ctx: Ctx, thrown: Player, last: Coord, off: Coord, carried: b
 }
 
 /** Returns true if the thrown player landed safely on their feet. */
-function land(ctx: Ctx, thrown: Player, flight: Flight, landMods: Mod[], wasDown: boolean, carried: boolean, start: Coord, depth: number, swooped: boolean, safe = false): boolean {
+function land(ctx: Ctx, thrown: Player, flight: Flight, landMods: Mod[], wasDown: boolean, carried: boolean, depth: number, swooped: boolean, safe: boolean, kicker?: Player): boolean {
   const s = ctx.s;
   if (depth > 60) throw new Error('Throw Team-mate landing did not terminate');
   if ('off' in flight) {
@@ -284,8 +313,11 @@ function land(ctx: Ctx, thrown: Player, flight: Flight, landMods: Mod[], wasDown
     ctx.emit('status', `${label(thrown)} crash-lands on ${label(occ)} in ${fmt(sq)}!`, TTM_LAND_RULE, { thrown: thrown.id, on: occ.id });
     const wasStunned = occ.stance === 'stunned';
     // Lethal Flight (p.130): +1 to the Armour or Injury Roll of an opposition player it crash-lands on, and the Casualty is theirs.
-    const lf = occ.team !== thrown.team && hasSkill(thrown, 'lethalFlight') && !gated('lethalFlight') ? thrown : undefined;
-    goDown(ctx, occ, { kind: 'knockedDown', reason: 'crash-landed on by a thrown player', lethalFlight: lf, credit: lf });
+    const opponent = occ.team !== thrown.team;
+    const lf = opponent && (!ffbParity(s, 4) || !wasDown) && hasSkill(thrown, 'lethalFlight') && !gated('lethalFlight') ? thrown : undefined;
+    const vi = opponent ? kicker : undefined;
+    const credit = lf && vi ? [lf, vi] : lf ?? vi;
+    goDown(ctx, occ, { kind: 'knockedDown', reason: 'crash-landed on by a thrown player', lethalFlight: lf, credit });
     if (wasStunned && occ.location === 'pitch' && occ.stance === 'prone') occ.stance = 'stunned';
     const r = ctx.roll({ dice: [8], interpret: ([d]) => scatterPath(sq, [d]), cacheKey: `bounce|${sq.x},${sq.y}` });
     const next = r.value;
@@ -295,7 +327,7 @@ function land(ctx: Ctx, thrown: Player, flight: Flight, landMods: Mod[], wasDown
       return false;
     }
     if (playerAt(s, next.land)) {
-      return land(ctx, thrown, next, landMods, wasDown, carried, start, depth + 1, swooped, safe);
+      return land(ctx, thrown, next, landMods, wasDown, carried, depth + 1, swooped, safe, kicker);
     }
     place(thrown, next.land);
     goDown(ctx, thrown, { kind: 'fellOver', reason: 'crash landing' });
@@ -338,7 +370,6 @@ function land(ctx: Ctx, thrown: Player, flight: Flight, landMods: Mod[], wasDown
   }
   goDown(ctx, thrown, { kind: 'fellOver', reason: 'failed to land' });
   if (carried) ctx.setTurnover(`${label(thrown)} was thrown with the ball and did not land safely`, TTM_LAND_RULE);
-  void start;
   return false;
 }
 

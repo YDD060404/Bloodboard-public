@@ -252,7 +252,7 @@ test('Beer Boar: No Ball, Titchy (+1 to Dodge), Pick-me-up stands a Prone team-m
   b.add('B', 'norse', 'raider', c(21, 9), { id: 'R1', stance: 'prone' });
   b.ball(c(1, 1));
   const s = b.start();
-  const r = runScripted(s, { kind: 'endTurn' }, [5]);
+  const r = runScripted(s, { kind: 'endTurn' }, [5], ['yes']);
   assert.match(texts(r), /Pick-me-up/);
   assert.equal(p(r.state, 'R1').stance, 'standing');
   const r2 = runScripted(s, { kind: 'endTurn' }, [4]);

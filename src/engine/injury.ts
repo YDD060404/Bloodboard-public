@@ -8,7 +8,7 @@ import { ROSTER_BY_ID } from './rosters';
 import { gated } from './skills';
 import { playerFromPosition } from './setup';
 import { R } from './rules';
-import { canUse, hasBall, hasSkill, label, playerAt } from './state';
+import { canUse, ffbParity, hasBall, hasSkill, label, playerAt } from './state';
 import type { GameState, Player, TeamId } from './types';
 import { rulesFor } from './variant';
 import { hasPrayer, trapdoors } from './prayers';
@@ -22,20 +22,28 @@ export interface DownCause {
   by?: Player;
   /** Knocked Down as part of a Block Action (Mighty Blow and Claws apply). */
   inBlock?: boolean;
+  /** The blocker could use Mighty Blow before both players were Knocked Down. */
+  mightyBlow?: boolean;
+  /** This checks armour directly against a player who was already down. */
+  directArmour?: boolean;
   /** Arm Bar players whose Tackle Zone the faller was leaving. */
   armBar?: Player[];
   /** Thrown player with Lethal Flight who crash-landed on this player (p.130). */
   lethalFlight?: Player;
-  /** Player credited with a resulting Casualty when the rules name one (Violent Innovator, Lethal Flight). */
-  credit?: Player;
+  /** Players credited with a resulting Casualty (e.g. Violent Innovator and Lethal Flight on a kick). */
+  credit?: Player | Player[];
   /** Animal Savagery (p.123): the player who lashed out (must use Claws / Mighty Blow on the Armour Roll). */
   savagery?: Player;
   /** No Turnover unless the player held the ball (Animal Savagery, Saboteur). */
   noTurnover?: boolean;
   /** Between two Turns (a Sports-Wizard's spell, p.149): never a Turnover. */
   betweenTurns?: boolean;
-  /** A modifier that must be applied to the Armour Roll (Fireball +1, p.149). */
-  armourMod?: number;
+  /**
+   * A Sports-Wizard's Fireball (p.149), as FFB b53c682 InjuryTypeFireball resolves it: +1 to the Armour Roll only when
+   * the unmodified roll does not break the armour (Iron Hard Skin ignores this armour modifier: bb2025 IronHardSkin
+   * ignoresArmourModifiersFromSpecialEffects), otherwise +1 to the Injury Roll — the +1 is applied once, never both.
+   */
+  specialEffect?: 'fireball';
   reason: string;
 }
 
@@ -56,27 +64,39 @@ export function goDown(ctx: Ctx, p: Player, cause: DownCause): DownResult {
   const act = s.turn.activation;
   const isActivePlayer = !!act && act.playerId === p.id;
 
-  // Steady Footing (p.136): a 6 avoids being Knocked Down or Falling Over.
-  if (cause.kind !== 'placedProne' && canUse(p, 'steadyFooting')) {
+  // Steady Footing is optional (pp.121, 136) and cannot stop a Placed Prone result.
+  const footingRule = { page: 136, title: 'Steady Footing' };
+  if (cause.kind !== 'placedProne' && canUse(p, 'steadyFooting') && (!ffbParity(s, 3) || ctx.ask({
+    type: 'skill',
+    team: p.team,
+    prompt: `${label(p)} would ${cause.kind === 'fellOver' ? 'Fall Over' : 'be Knocked Down'}. Use Steady Footing?`,
+    context: { skill: 'steadyFooting' },
+    options: [
+      { id: 'yes', label: 'Use Steady Footing (6 on a D6)' },
+      { id: 'no', label: 'Do not use Steady Footing' },
+    ],
+    rule: footingRule,
+  }) === 'yes')) {
     const sf = rollTest(ctx, {
       kind: 'steadyFooting',
       player: p,
       label: `${label(p)} Steady Footing`,
       target: 6,
       mods: [],
-      rule: { page: 136, title: 'Steady Footing' },
+      rule: footingRule,
       teamReroll: true,
       proAllowed: true,
       onFail: 'goes down',
     });
     if (sf.success) {
-      ctx.emit('status', `${label(p)} keeps their footing (Steady Footing) and stays Standing${isActivePlayer ? '; no Turnover' : ''}.`, { page: 136, title: 'Steady Footing' });
+      ctx.emit('status', `${label(p)} keeps their footing (Steady Footing) and stays Standing${isActivePlayer ? '; no Turnover' : ''}.`, footingRule);
       return { avoided: true, removed: false };
     }
   }
 
   // Saboteur (p.135) is used while going down, so it is checked while the player is still Standing.
-  const saboteurReady = cause.kind === 'knockedDown' && !!cause.inBlock && !!cause.by && cause.by.team !== p.team && canUse(p, 'saboteur') && !gated('saboteur');
+  const saboteurReady = cause.kind === 'knockedDown' && !!cause.inBlock && !!cause.by && cause.by.team !== p.team &&
+    canUse(p, 'saboteur') && !gated('saboteur') && (!ffbParity(s, 4) || !isActivePlayer);
   const hadBall = hasBall(s, p);
   let ballPlaced = false;
   // Safe Pair of Hands (p.135)
@@ -128,6 +148,21 @@ export function goDown(ctx: Ctx, p: Player, cause: DownCause): DownResult {
   if (landedOnBall && from) {
     ctx.emit('ball', `The loose ball in ${fmt(from)} bounces away from the fallen player.`, R.scatter);
     bounce(ctx, from);
+  }
+  if (ffbParity(s, 6) && cause.kind === 'fellOver' && cause.armBar?.length) {
+    const eligible = cause.armBar.filter((q) => canUse(q, 'armBar'));
+    if (eligible.length > 1) {
+      const pick = ctx.ask({
+        type: 'armBar',
+        team: eligible[0].team,
+        prompt: `${label(p)} fell leaving several Arm Bar players. Which player provides the modifier and receives any Casualty credit?`,
+        options: eligible.map((q) => ({ id: `player:${q.id}`, label: `Choose ${label(q)}`, square: q.pos ?? undefined })),
+        rule: { page: 123, title: 'Arm Bar' },
+      });
+      cause = { ...cause, armBar: eligible.filter((q) => `player:${q.id}` === pick) };
+    } else {
+      cause = { ...cause, armBar: eligible };
+    }
   }
   let removed = false;
   if (saboteurReady && cause.by && saboteur(ctx, p, cause.by)) {
@@ -224,7 +259,7 @@ function starBlockSources(s: GameState, by: Player, p: Player): ModSource[] {
 /** Options for an Injury Roll. */
 export interface InjuryOpts {
   /** Player credited with a Casualty (Star Player Points, p.96). */
-  credit?: Player;
+  credit?: Player | Player[];
   /** Ball & Chain (p.124): a Stunned result counts as Knocked-out. */
   stunnedAsKO?: boolean;
   /** Bloodlust bite (p.125): a Casualty counts as Badly Hurt. */
@@ -235,10 +270,16 @@ export interface InjuryOpts {
   plague?: Player;
   /** The opposition player making this Injury Roll (Wilhelm Chaney's Savage Mauling may re-roll it, p.210). */
   rerollBy?: Player;
+  /** The player whose Push sent this player into the Crowd (Fan Interaction, Prayer 12). */
+  crowdPusher?: Player;
+  /** The player whose Foul caused this Injury Roll (Fouling Frenzy, Prayer 13). */
+  fouler?: Player;
+  /** A modifier that is always applied to the Injury Roll (Fireball +1 when it did not go to the Armour Roll). */
+  fixedMod?: { value: number; name: string };
 }
 
 /** The player credited with causing a Casualty for a player who went down this way (p.96, Arm Bar p.123, Lethal Flight p.130). */
-export function casualtyCredit(p: Player, cause: DownCause): Player | undefined {
+export function casualtyCredit(p: Player, cause: DownCause): Player | Player[] | undefined {
   if (cause.credit) return cause.credit;
   if (cause.inBlock && cause.by && cause.by.team !== p.team) return cause.by;
   if (cause.kind === 'fellOver' && cause.armBar?.length) return cause.armBar.find((q) => hasSkill(q, 'armBar'));
@@ -251,7 +292,7 @@ export function armourAndInjury(ctx: Ctx, p: Player, cause: DownCause): boolean 
   const ihs = hasSkill(p, 'ironHardSkin');
   const sources: ModSource[] = [];
   const byOpp = !!(cause.inBlock && cause.by && cause.by.team !== p.team);
-  if (byOpp && canUse(cause.by as Player, 'mightyBlow')) sources.push({ who: cause.by as Player, skill: 'mightyBlow', used: false });
+  if (byOpp && (cause.mightyBlow ?? canUse(cause.by as Player, 'mightyBlow'))) sources.push({ who: cause.by as Player, skill: 'mightyBlow', used: false });
   if (cause.kind === 'fellOver' && cause.armBar?.length) {
     const ab = cause.armBar.find((q) => canUse(q, 'armBar'));
     if (ab) sources.push({ who: ab, skill: 'armBar', used: false });
@@ -260,17 +301,22 @@ export function armourAndInjury(ctx: Ctx, p: Player, cause: DownCause): boolean 
   if (byOpp) sources.push(...starBlockSources(s, cause.by as Player, p));
   const sav = cause.savagery;
   const claws = !!(((cause.inBlock && cause.by && cause.by.team !== p.team && hasSkill(cause.by, 'claws')) || (sav && hasSkill(sav, 'claws'))) && !ihs);
-  const chainsaw = hasSkill(p, 'chainsaw') && !ihs ? 3 : 0;
+  const chainsaw = hasSkill(p, 'chainsaw') && !ihs && (!ffbParity(s, 4) || !cause.directArmour) ? 3 : 0;
   // Animal Savagery (p.123): Mighty Blow must be used on the Armour Roll of the team-mate.
   const savMB = sav && hasSkill(sav, 'mightyBlow') && !ihs ? 1 : 0;
 
   const fixedMods: number[] = [];
   if (chainsaw) fixedMods.push(chainsaw);
   if (savMB) fixedMods.push(savMB);
-  // Fireball (p.149): "these modifiers must always be applied" (not a player's modifier, so Iron Hard Skin does not stop it).
-  if (cause.armourMod) fixedMods.push(cause.armourMod);
+  // Fireball (FFB b53c682 InjuryTypeFireball): its +1 goes to the Armour Roll only if the roll without it holds, and
+  // never against Iron Hard Skin (bb2025 ignoresArmourModifiersFromSpecialEffects); otherwise to the Injury Roll.
+  const ffb = ffbParity(s);
+  // Games saved before (no ffbParity): a flat +1 to the Armour Roll, also against Iron Hard Skin, never to the Injury Roll.
+  const fireArm = cause.specialEffect === 'fireball' && (!ihs || !ffb) ? 1 : 0;
+  if (fireArm) fixedMods.push(fireArm);
   const fixed = fixedMods.reduce((a, b) => a + b, 0);
-  const modTxt = `${chainsaw ? ' +3 Chainsaw' : ''}${savMB ? ' +1 Mighty Blow (Animal Savagery)' : ''}${cause.armourMod ? ` +${cause.armourMod} ${cause.reason}` : ''}`;
+  const baseTxt = `${chainsaw ? ' +3 Chainsaw' : ''}${savMB ? ' +1 Mighty Blow (Animal Savagery)' : ''}`;
+  let modTxt = `${baseTxt}${fireArm ? ` +${fireArm} ${cause.reason}` : ''}`;
   let broken = false;
   let prefix = '';
   for (;;) {
@@ -297,6 +343,8 @@ export function armourAndInjury(ctx: Ctx, p: Player, cause: DownCause): boolean 
     let [a, b] = ar.faces;
     let need = ar.value.need;
     broken = need === 0;
+    // The Fireball's armour +1 is only added when the roll without it holds (FFB InjuryTypeFireball.armourRoll).
+    modTxt = `${baseTxt}${fireArm && (!ffb || !(a + b + fixed - fireArm >= p.av || (claws && a + b >= 8))) ? ` +${fireArm} ${cause.reason}` : ''}`;
     ctx.emit('roll', `${prefix}Armour Roll for ${label(p)}: ${a}+${b}=${a + b}${modTxt} vs AV ${p.av}+${claws ? ' (Claws: natural 8+ breaks)' : ''} — ${broken ? 'armour broken' : 'armour holds'}.`, R.armourValue, { playerId: p.id, faces: [a, b], av: p.av, broken, armour: true });
     // Helmut Wulf's Old Pro (p.202): his own armour, or an opponent he Knocked Down in a Block.
     const needOf = (x: number, y: number) => (x + y + fixed >= p.av || (claws && x + y >= 8) ? 0 : x + y + fixed + optionalTotal >= p.av ? p.av - x - y - fixed : 99);
@@ -357,7 +405,9 @@ export function armourAndInjury(ctx: Ctx, p: Player, cause: DownCause): boolean 
   // Iron Hard Skin only stops modifiers to the Armour Roll; unused +1s may still go to the Injury Roll.
   const remaining = sources.filter((x) => !x.used && (x.stage ?? 'either') !== 'armour');
   const plague = cause.inBlock && cause.by && cause.by.team !== p.team && hasSkill(cause.by, 'plagueRidden') ? cause.by : undefined;
-  return injuryRoll(ctx, p, remaining, false, { credit: casualtyCredit(p, cause), plague, rerollBy: byOpp ? cause.by : undefined });
+  // Fireball: the +1 goes to the Injury Roll when it was not added to the Armour Roll (the armour broke without it).
+  const fireInj = cause.specialEffect === 'fireball' && ffbParity(s) && !modTxt.includes(`+1 ${cause.reason}`) ? { value: 1, name: cause.reason } : undefined;
+  return injuryRoll(ctx, p, remaining, false, { credit: casualtyCredit(p, cause), plague, rerollBy: byOpp ? cause.by : undefined, ...(fireInj ? { fixedMod: fireInj } : {}) });
 }
 
 /**
@@ -394,7 +444,8 @@ const INJ_LABEL: Record<InjuryResult, string> = { stunned: 'Stunned', ko: 'Knock
 
 /** Injury Roll (p.66). `crowd`: Injury by the Crowd (p.68). Returns true if removed. */
 export function injuryRoll(ctx: Ctx, p: Player, sources: ModSource[], crowd: boolean, opts: InjuryOpts = {}): boolean {
-  const n = sources.reduce((a, x) => a + srcValue(x), 0);
+  const fx = opts.fixedMod?.value ?? 0;
+  const n = sources.reduce((a, x) => a + srcValue(x), 0) + fx;
   // A Foul needs to know whether the dice were a double (p.69), so the outcome keeps it apart then.
   const dbl = !!opts.out;
   const RS = rulesFor(ctx.s);
@@ -409,15 +460,15 @@ export function injuryRoll(ctx: Ctx, p: Player, sources: ModSource[], crowd: boo
         return res.join('/') + (dbl ? `|${a === b ? 'D' : 'N'}` : '');
       },
       // Difficulty house rule: the worse the injury, the better for the coach making the roll (the opposing side).
-      judge: (v) => INJURY_WORTH[v.split('|')[0].split('/')[0]] ?? 0,
+      judge: (v) => INJURY_WORTH[v.split('|')[0].split('/')[fx]] ?? 0,
       prefer: () => true,
-      cacheKey: `inj${sevens ? '7' : ''}|${hasSkill(p, 'stunty')}|${hasSkill(p, 'thickSkull')}|${n}${dbl ? '|dbl' : ''}`,
+      cacheKey: `inj${sevens ? '7' : ''}|${hasSkill(p, 'stunty')}|${hasSkill(p, 'thickSkull')}|${n}${fx ? `|fx${fx}` : ''}${dbl ? '|dbl' : ''}`,
     });
   const table = sevens ? (hasSkill(p, 'stunty') ? ' (Sevens Stunty Injury Table)' : ' (Sevens Injury Table)') : hasSkill(p, 'stunty') ? ' (Stunty table)' : '';
   const report = (r: ReturnType<typeof rollInjury>, prefix: string) => {
     const [a, b] = r.faces;
-    const res0 = r.value.split('|')[0].split('/')[0] as InjuryResult;
-    ctx.emit('roll', `${prefix}Injury Roll for ${label(p)}: ${a}+${b}=${a + b}${table}${hasSkill(p, 'thickSkull') ? ' (Thick Skull)' : ''} — ${INJ_LABEL[res0]}.`, sevens ? RS.refs.injury : hasSkill(p, 'stunty') ? R.stuntyInjury : R.injury, { playerId: p.id, faces: [a, b], result: res0 });
+    const res0 = r.value.split('|')[0].split('/')[fx] as InjuryResult;
+    ctx.emit('roll', `${prefix}Injury Roll for ${label(p)}: ${a}+${b}${fx ? ` +${fx} ${opts.fixedMod!.name}` : ''}=${a + b + fx}${table}${hasSkill(p, 'thickSkull') ? ' (Thick Skull)' : ''} — ${INJ_LABEL[res0]}.`, sevens ? RS.refs.injury : hasSkill(p, 'stunty') ? R.stuntyInjury : R.injury, { playerId: p.id, faces: [a, b], result: res0 });
   };
   let ir = rollInjury();
   report(ir, '');
@@ -425,7 +476,7 @@ export function injuryRoll(ctx: Ctx, p: Player, sources: ModSource[], crowd: boo
   const w = opts.rerollBy;
   if (w && w.team !== p.team && starReady(ctx.s, w, 'wilhelm')) {
     const best = ir.value.split('|')[0].split('/')[n] as InjuryResult;
-    if (askStar(ctx, w, `Injury Roll ${ir.faces[0] + ir.faces[1]} (${INJ_LABEL[ir.value.split('|')[0].split('/')[0] as InjuryResult]}). Re-roll it?`, 'Re-roll the Injury Roll', best === 'stunned' || best === 'ko')) {
+    if (askStar(ctx, w, `Injury Roll ${ir.faces[0] + ir.faces[1] + fx} (${INJ_LABEL[ir.value.split('|')[0].split('/')[fx] as InjuryResult]}). Re-roll it?`, 'Re-roll the Injury Roll', best === 'stunned' || best === 'ko')) {
       spendStar(ctx, w, `the Injury Roll against ${label(p)} is re-rolled.`);
       ir = rollInjury();
       report(ir, 'Re-roll — ');
@@ -434,7 +485,7 @@ export function injuryRoll(ctx: Ctx, p: Player, sources: ModSource[], crowd: boo
   const [a, b] = ir.faces;
   if (opts.out) opts.out.faces = [a, b];
   const results = ir.value.split('|')[0].split('/') as InjuryResult[];
-  let k = 0;
+  let k = fx;
   for (const src of sources) {
     const v = srcValue(src);
     if (results[k + v] === results[k]) continue; // the modifier would not change anything
@@ -493,7 +544,16 @@ function applyInjury(ctx: Ctx, p: Player, result: InjuryResult, crowd: boolean, 
     return true;
   }
   // Casualty: the player who caused it earns Star Player Points, even if it is later recovered (p.96).
-  if (credit && credit.team !== p.team && !crowd) awardSpp(ctx, credit, 'casualty');
+  if (credit && !crowd) {
+    for (const player of Array.isArray(credit) ? credit : [credit]) {
+      if (player.team !== p.team) awardSpp(ctx, player, 'casualty');
+    }
+  }
+  // SPP Prayers to Nuffle (p.143): Fan Interaction (12) credits the pusher of a Crowd Casualty, Fouling Frenzy (13) the fouler.
+  const pusher = opts.crowdPusher;
+  if (crowd && pusher && pusher.team !== p.team && hasPrayer(ctx.s, pusher.team, 12)) awardSpp(ctx, pusher, 'crowdCasualty');
+  const fouler = opts.fouler;
+  if (fouler && fouler.team !== p.team && hasPrayer(ctx.s, fouler.team, 13)) awardSpp(ctx, fouler, 'foulCasualty');
   // Casualty. Previews do not explore Regeneration and Casualty rolls (no effect on the rest of the Turn).
   if (ctx.mode === 'plan') {
     moveOffPitch(p, 'cas');
@@ -659,7 +719,9 @@ function mastersOfUndeath(ctx: Ctx, victim: Player): void {
 function plagueRidden(ctx: Ctx, by: Player, victim: Player): void {
   const s = ctx.s;
   const rule = { page: 133, title: 'Plague Ridden' };
-  if (!s.match || by.plagueUsed || gated('plagueRidden')) return;
+  // The recruitment is capped by the team's shared raised-dead count (FFB: once per game for the team), not only per
+  // Plague Ridden player: a second eligible player on a team that already recruited may not recruit again.
+  if (!s.match || by.plagueUsed || s.teams[by.team].raiseDeadUsed || gated('plagueRidden')) return;
   if (victim.keywords.some((k) => k.toLowerCase() === 'big guy') || ['decay', 'regeneration', 'stunty'].some((k) => hasSkill(victim, k))) return;
   const r = ROSTER_BY_ID[s.teams[by.team].rosterId ?? ''];
   const pos = r?.positions.find((x) => x.keywords.includes('Lineman') && x.qty.endsWith('16')) ?? r?.positions.find((x) => x.keywords.includes('Lineman'));
@@ -679,11 +741,13 @@ function plagueRidden(ctx: Ctx, by: Player, victim: Player): void {
   });
   if (c !== 'yes') return;
   by.plagueUsed = true;
+  s.teams[by.team].raiseDeadUsed = true;
   const used = new Set(s.players.filter((q) => q.team === by.team).map((q) => q.number));
   let n = 1;
   while (used.has(n)) n++;
   const np = playerFromPosition(s, by.team, pos, null, n);
   np.location = 'reserves';
+  if (s.match.kind === 'league' && ffbParity(s, 4)) np.plagueRecruit = pos.id;
   s.players.push(np);
   ctx.emit('status', `Plague Ridden: ${label(np)} joins ${s.teams[by.team].name} in the Reserves Box.`, rule, { playerId: np.id });
 }
@@ -750,8 +814,8 @@ export function moveOffPitch(p: Player, where: 'reserves' | 'ko' | 'cas' | 'sent
 }
 
 /** Injury by the Crowd (p.68): Injury Roll without an Armour Roll. */
-export function crowdInjury(ctx: Ctx, p: Player): void {
-  injuryRoll(ctx, p, [], true);
+export function crowdInjury(ctx: Ctx, p: Player, pusher?: Player): void {
+  injuryRoll(ctx, p, [], true, pusher ? { crowdPusher: pusher } : {});
 }
 
 export function isAdjacentTo(p: Player, q: Player): boolean {
@@ -781,7 +845,12 @@ function saboteur(ctx: Ctx, p: Player, by: Player): boolean {
   ctx.emit('roll', `Saboteur: rolled ${r.faces[0]} — ${r.value === 'boom' ? 'the sabotaged weapon goes off!' : 'nothing happens'}.`, rule);
   if (r.value !== 'boom') return false;
   if (by.location === 'pitch' && by.stance === 'standing') goDown(ctx, by, { kind: 'knockedDown', reason: 'sabotaged weapon', noTurnover: true });
-  if (p.location === 'pitch') applyInjury(ctx, p, 'ko', false, {});
+  if (p.location === 'pitch') {
+    if (ffbParity(ctx.s, 4)) {
+      moveOffPitch(p, 'ko');
+      ctx.emit('injury', `${label(p)} is automatically Knocked Out by Saboteur.`, rule, { playerId: p.id, result: 'ko' });
+    } else applyInjury(ctx, p, 'ko', false, {});
+  }
   return true;
 }
 

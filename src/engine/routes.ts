@@ -18,7 +18,7 @@ import { neighbours } from './board';
 import { d6SuccessProb } from './dice';
 import { jumpMods, jumpedSquare, maxRushes } from './move';
 import { inBounds } from './board';
-import { canUse, getPlayer, hasSkill, markersOf, playerAt } from './state';
+import { canUse, getPlayer, hasSkill, heldInPlace, markersOf, playerAt } from './state';
 import type { Coord, GameState, PathStep, Player } from './types';
 
 export interface MovementBudget {
@@ -77,6 +77,8 @@ export function reachableSquares(s: GameState, playerId: string, pathSoFar: Path
   const b = movementBudget(s, playerId, pathSoFar);
   if (!b) return [];
   const p = getPlayer(s, playerId);
+  // Rooted (Take Root, p.137) / Chomped (p.131): the move itself is refused (move.ts), so no square is reachable.
+  if (heldInPlace(s, p)) return [];
   const total = b.maLeft + b.rushesLeft;
   const blocked = new Set(opts.revisit ? [] : pathSoFar.map((st) => `${st.to.x},${st.to.y}`));
   if (p.pos && !opts.revisit) blocked.add(`${p.pos.x},${p.pos.y}`);

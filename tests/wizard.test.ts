@@ -145,8 +145,9 @@ test("Fireball: a D6 for each player in or next to the square, 4+ hit; Standing 
   s.ball = { kind: 'ground', pos: c(20, 12) };
   const input: ActionInput = { kind: 'wizard', team: 'A', spell: 'fireball', square: c(3, 2) };
   assert.deepEqual(validateInput(s, input), []);
-  // D6: A 4 (hit), B1 3 (misses), B2 6 (hit); A: Armour 4+4 +1 = 9 vs AV 9 broken, Injury 2+2 Stunned; B2: Armour 2+2 +1 = 5 holds.
-  const r = run(s, input, [4, 3, 6, 4, 4, 2, 2, 2, 2]);
+  // Each player is resolved in full before the next one's roll (FFB b53c682: one SpecialEffect sequence per player):
+  // A 4 (hit) → Armour 4+4 +1 = 9 vs AV 9 broken, Injury 2+2 Stunned; B1 3 (misses); B2 6 (hit) → Armour 2+2 +1 = 5 holds.
+  const r = run(s, input, [4, 4, 4, 2, 2, 3, 6, 2, 2]);
   assert.equal(r.status, 'completed', r.error);
   const t = texts(r);
   assert.match(t, /casts a Fireball at/);
