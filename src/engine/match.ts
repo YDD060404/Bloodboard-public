@@ -1236,6 +1236,12 @@ function kickoffEvent(ctx: Ctx): void {
         const hit: Player[] = [];
         for (let i = 0; i < count && pool.length; i++) hit.push(pool.splice(d(ctx, pool.length) - 1, 1)[0]);
         for (const p of hit) {
+          // Pitch Invasion expressly Places the player Prone. Ball & Chain replaces the Stun with its Injury Roll.
+          // Keep the original dice sequence for older match journals.
+          if (ffbParity(s, 7) && hasSkill(p, 'ballAndChain')) {
+            goDown(ctx, p, { kind: 'placedProne', reason: 'Pitch Invasion', betweenTurns: true });
+            continue;
+          }
           p.stance = 'stunned';
           p.distracted = false;
           ctx.emit('status', `Pitch Invasion: ${label(p)} is Placed Prone and Stunned.`, rule, { playerId: p.id });

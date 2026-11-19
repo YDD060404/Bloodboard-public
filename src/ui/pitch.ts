@@ -3,7 +3,7 @@ import type { App, Draft } from './app';
 import { clear, h, s } from './dom';
 import { dragging } from './drag';
 import { computerCoaches } from './computer';
-import { E, type Coord, type DecisionRequest, type GameState, type PathStep, type Player } from './engine-global';
+import { E, type Coord, type DecisionRequest, type GameState, type Player } from './engine-global';
 
 /** The local human keeps the same bottom half throughout an opponent's turn. */
 export function homeTeamForView(app: App): 'A' | 'B' {
@@ -121,14 +121,6 @@ export function shortestPath(g: GameState, from: Coord, to: Coord, moverId: stri
   return out;
 }
 
-function jumpKind(g: GameState, mover: Player, from: Coord, to: Coord): PathStep['kind'] | null {
-  if (E.board.dist(from, to) !== 2 || occupied(g, to, mover.id)) return null;
-  if (E.jumpedSquare(g, mover, from, to, 'jump')) return 'jump';
-  if (E.canUse(mover, 'leap') && E.jumpedSquare(g, mover, from, to, 'leap')) return 'leap';
-  if (E.canUse(mover, 'pogo') && E.jumpedSquare(g, mover, from, to, 'pogo')) return 'pogo';
-  return null;
-}
-
 /**
  * Edit the draft path with a click on square `c` (one planning operation — Backspace takes it back).
  * V5.5: a route may come back through squares it has already visited, the start square included (p.54 does not
@@ -150,7 +142,7 @@ export function editPath(app: App, c: Coord): void {
       app.updateDraft({ path: [...d.path, { to: c, kind: j.kind }], jumpMode: false });
       return;
     }
-    app.toast(`${E.board.fmt(c)} is not a square ${E.label(mover)} can ${E.canUse(mover, 'leap') ? 'Jump or Leap' : 'Jump'} to from ${E.board.fmt(end)} — pick a highlighted square, or turn Jump mode off.`, 'error');
+    app.toast('Pick a highlighted landing square, or turn Jump mode off.', 'error');
     return;
   }
   if (E.board.adjacent(end, c)) {
@@ -162,9 +154,9 @@ export function editPath(app: App, c: Coord): void {
     app.updateDraft({ path: [...d.path, ...route.path], auto: { pSafe: route.pSafe, dodges: route.dodges, rushes: route.rushes, detour: route.detour } });
     return;
   }
-  const jk = jumpKind(g, mover, end, c);
-  if (jk) {
-    app.updateDraft({ path: [...d.path, { to: c, kind: jk }] });
+  const jump = E.board.dist(end, c) === 2 && E.jumpOptions(g, mover.id, d.path).find((o) => o.to.x === c.x && o.to.y === c.y);
+  if (jump) {
+    app.updateDraft({ path: [...d.path, { to: c, kind: jump.kind }] });
     return;
   }
   const sp = shortestPath(g, end, c, mover.id, []);
@@ -185,8 +177,8 @@ export function jumpControl(app: App, id = 'jump-toggle'): HTMLElement | null {
   if (!mover) return null;
   const opts = draftJumps(app);
   if (!opts.length && !d.jumpMode) return null;
-  const leap = E.canUse(mover, 'leap');
-  const pogo = E.canUse(mover, 'pogo');
+  const leap = E.hasSkill(mover, 'leap');
+  const pogo = E.hasSkill(mover, 'pogo');
   const what = pogo ? 'Pogo jump' : leap ? 'Jump / Leap' : 'Jump';
   const kinds = [...new Set(opts.map((o) => o.kind))];
   return h(

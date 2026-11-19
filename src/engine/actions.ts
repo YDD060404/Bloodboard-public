@@ -91,7 +91,7 @@ export function actionOptions(s: GameState, p: Player): ActionAvailability[] {
   const adjTargets = opp.filter((q) => q.stance === 'standing' && p.pos && adjacent(q.pos as Coord, p.pos));
   add('move', 'Move', null);
   let blockReason: string | null = null;
-  if (!standing && !canUse(p, 'jumpUp')) blockReason = 'Only Standing players (or Prone players with Jump Up) can declare a Block.';
+  if (!standing && !(p.stance === 'prone' && hasSkill(p, 'jumpUp'))) blockReason = 'Only Standing players (or Prone players with Jump Up) can declare a Block.';
   else if (!adjTargets.length && startRuleReason(s, p, 'block') !== null) blockReason = 'No adjacent Standing opposition player to Block.';
   add('block', 'Block', blockReason);
   add('blitz', 'Blitz', s.turn.used.blitz ? 'The Blitz Action has already been declared this Turn.' : null);

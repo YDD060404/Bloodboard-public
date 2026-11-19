@@ -472,11 +472,25 @@ function instructions(app: App): HTMLElement {
   const act = g.turn.activation;
   const continuing = act?.playerId === d.playerId;
   if (d.action !== 'block') lines.push('Click squares to build the path — a route may come back through earlier squares, even the start. Backspace takes back the last click (a whole automatic route at once); Cancel drops the plan.');
-  if (p?.stance === 'prone' && d.action !== 'block') lines.push(E.canUse(p, 'jumpUp') ? 'The player is Prone and stands up for free (Jump Up).' : p.ma <= 2 ? 'The player is Prone: standing up needs a 4+ (MA 2 or less) and uses all their MA.' : 'The player is Prone: standing up costs 3 squares of movement.');
+  if (p?.stance === 'prone' && d.action !== 'block') lines.push(E.hasSkill(p, 'jumpUp') ? 'The player is Prone and stands up for free (Jump Up).' : p.ma <= 2 ? 'The player is Prone: standing up needs a 4+ (MA 2 or less) and uses all their MA.' : 'The player is Prone: standing up costs 3 squares of movement.');
   if (d.action === 'block') lines.push('Click an adjacent Standing opponent to Block.');
   if (d.action === 'block' && p && E.canUse(p, 'multipleBlock') && !E.gated('multipleBlock'))
     lines.push(d.blockTarget2 ? 'Multiple Block: both targets are Blocked at ST −2, without Follow-up. Click the second target again to Block only one.' : 'Multiple Block (p.132): click a second adjacent opponent to Block both at once (ST −2 for both Blocks, no Follow-up).');
-  if (d.action === 'blitz') lines.push(continuing ? 'After the Block you may keep moving with any movement left.' : 'Click the opponent you want to Blitz (the declared target), then path next to them; the Block costs 1 square of movement.');
+  if (d.action === 'blitz') {
+    lines.push(continuing ? 'After the Block you may keep moving with any movement left.' : 'Click the opponent you want to Blitz (the declared target), then path next to them; the Block costs 1 square of movement.');
+    const target = app.player(d.blockTarget ?? null);
+    if (p && target?.pos) {
+      const start = E.movementBudget(g, p.id);
+      const end = E.movementBudget(g, p.id, d.path);
+      if (!end || end.maLeft + end.rushesLeft < 1) lines.push('Leave one square of movement for the Block.');
+      else if (!E.board.adjacent(end.from, target.pos)) lines.push('Finish the path next to the declared Blitz target.');
+      else if (start) {
+        const movementRushes = start.rushesLeft - end.rushesLeft;
+        const blockRushes = end.maLeft ? 0 : 1;
+        if (movementRushes || blockRushes) lines.push(`Rushes for movement: ${movementRushes}. Rushes for the Block: ${blockRushes}.`);
+      }
+    }
+  }
   if (d.action === 'pass') lines.push('Click a team-mate to throw to them, or switch clicks to “target” to aim at any square.');
   if (d.action === 'handoff') lines.push('Finish next to a Standing team-mate, then click them to hand off.');
   if (d.action === 'secure') lines.push('End the move on the loose ball; then a D6 2+ picks it up (no Agility Test).');

@@ -597,17 +597,18 @@ export function boot(root: HTMLElement): App {
     const g = app.game;
     const mover = E.findPlayer(g, moverId);
     if (!mover?.pos || !target.pos) return null;
-    const end = pathSoFar.length ? pathSoFar[pathSoFar.length - 1].to : mover.pos;
-    if (E.board.adjacent(end, target.pos)) return [];
+    const budget = E.movementBudget(g, moverId, pathSoFar);
+    if (!budget || budget.maLeft + budget.rushesLeft < extraCost) return null;
+    if (E.board.adjacent(budget.from, target.pos)) return [];
     let best: { path: PathStep[]; key: number[] } | null = null;
     for (const n of E.board.neighbours(target.pos)) {
       const occ = E.playerAt(g, n);
       if (occ && occ.id !== mover.id) continue;
       if (pathSoFar.some((st) => st.to.x === n.x && st.to.y === n.y)) continue;
-      const r = E.safestRoute(g, mover.id, n, pathSoFar);
+      const r = E.safestRoute(g, mover.id, n, pathSoFar, { reserve: extraCost });
       if (!r || !r.path.length) continue;
       const b = E.movementBudget(g, mover.id, [...pathSoFar, ...r.path]);
-      if (!b || b.maLeft + b.rushesLeft < extraCost) continue; // the Block costs one square (p.64); a Foul nothing
+      if (!b) continue;
       // highest chance first, then no Rush for the Block, then fewer Rushes, then shorter
       const key = [-r.pSafe, b.maLeft >= 1 ? 0 : 1, r.rushes, r.path.length];
       if (!best || lexLess(key, best.key)) best = { path: r.path, key };

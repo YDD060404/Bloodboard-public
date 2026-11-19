@@ -359,6 +359,29 @@ test('Kick-off Event 12 Pitch Invasion: the lowest D6 + Fan Factor team has D3 p
   assert.ok(stunned.every((q) => q.team === 'A'));
 });
 
+test('Pitch Invasion resolves a Ball & Chain injury, allows an Apothecary, and preserves older kick-off replays', () => {
+  for (const [revision, apothecary] of [[6, 'keep'], [7, 'keep'], [7, 'use']] as const) {
+    const s = fullKickoff();
+    s.options = { ...s.options, ffbParity: revision };
+    const victim = s.players.find((q) => q.team === 'A' && q.location === 'pitch')!;
+    victim.skills.push({ id: 'ballAndChain' });
+    const injury = revision === 7 ? [1, 1] : [];
+    const res = run(s, { kind: 'kickoff', kicker: kickerOf(s).id, target: c(2, 7) },
+      (req, g) => req.type === 'apothecary' ? apothecary : first(req, g), [5, 1, 6, 6, 1, 6, 1, 1, ...injury, 2]);
+    const t = ok(res);
+    assert.equal(t.turn.active, 'A');
+    assert.equal(res.events.some((e) => e.type === 'turnover'), false);
+    if (revision === 6 || apothecary === 'use') {
+      assert.equal(p(t, victim.id).stance, 'stunned');
+      assert.equal(p(t, victim.id).location, 'pitch');
+    } else {
+      assert.equal(p(t, victim.id).location, 'ko');
+    }
+    assert.equal(res.events.some((e) => e.text.includes('Stunned counts as Knocked-out')), revision === 7);
+    assert.equal(t.teams.A.apothecary, apothecary === 'use' ? 'used' : 'available');
+  }
+});
+
 test('Kick-off Event 3 Time-out: both Turn markers move forward (kicking team below Turn 6)', () => {
   const s = fullKickoff();
   const t = ok(run(s, { kind: 'kickoff', kicker: kickerOf(s).id, target: c(2, 7) }, first, [5, 1, 1, 2, 2]));

@@ -4,6 +4,15 @@ import { test } from 'node:test';
 import { movementBudget, planAction, reachableSquares, safestRoute } from '../src/engine/index';
 import { c, Pos } from './helpers';
 
+test('a route to the Blitz target must leave one movement square for the Block', () => {
+  const b = new Pos();
+  b.add('A', 'human', 'lineman', c(5, 7), { id: 'L', ma: 2 });
+  const s = b.start();
+  assert.equal(safestRoute(s, 'L', c(9, 7))?.path.length, 4);
+  assert.equal(safestRoute(s, 'L', c(9, 7), [], { reserve: 1 }), null);
+  assert.equal(safestRoute(s, 'L', c(8, 7), [], { reserve: 1 })?.rushes, 1);
+});
+
 test('reachable squares: within MA are normal, the next two squares need Rushes', () => {
   const b = new Pos();
   b.add('A', 'human', 'lineman', c(10, 7), { id: 'L' }); // MA 6

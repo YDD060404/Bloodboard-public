@@ -29,16 +29,22 @@ export interface MovementBudget {
   standUp: 'none' | 'free' | 'costs3' | 'roll4';
 }
 
+/** Route odds assume the player has successfully started moving and is Standing. */
+function movingPlayer(p: Player): Player {
+  return p.stance === 'prone' || p.distracted ? { ...p, stance: 'standing', distracted: false } : p;
+}
+
 export function movementBudget(s: GameState, playerId: string, pathSoFar: PathStep[] = []): MovementBudget | null {
   usePitch(s);
   const p = getPlayer(s, playerId);
   if (!p.pos || p.location !== 'pitch' || p.stance === 'stunned') return null;
   const act = s.turn.activation && s.turn.activation.playerId === p.id ? s.turn.activation : null;
   let maLeft = act ? Math.max(0, p.ma - act.maUsed) : p.ma;
-  let rushesLeft = act ? Math.max(0, maxRushes(p) - act.rushesUsed) : maxRushes(p);
+  const mover = movingPlayer(p);
+  let rushesLeft = Math.max(0, maxRushes(mover) - (act?.rushesUsed ?? 0));
   let standUp: MovementBudget['standUp'] = 'none';
   if (!act && p.stance === 'prone') {
-    if (canUse(p, 'jumpUp')) standUp = 'free';
+    if (canUse(mover, 'jumpUp')) standUp = 'free';
     else if (p.ma <= 2) {
       standUp = 'roll4';
       maLeft = 0;
@@ -69,6 +75,8 @@ export interface ReachSquare {
 /** V5.5: `revisit` lets a route come back through squares it has already visited, the start square included (p.54 does not forbid it). */
 export interface RouteOptions {
   revisit?: boolean;
+  /** Movement to leave unused at the destination, e.g. one square for the Block of a Blitz. */
+  reserve?: number;
 }
 
 /** Squares reachable with plain steps through empty squares (jumps are not considered). */
@@ -79,7 +87,7 @@ export function reachableSquares(s: GameState, playerId: string, pathSoFar: Path
   const p = getPlayer(s, playerId);
   // Rooted (Take Root, p.137) / Chomped (p.131): the move itself is refused (move.ts), so no square is reachable.
   if (heldInPlace(s, p)) return [];
-  const total = b.maLeft + b.rushesLeft;
+  const total = b.maLeft + b.rushesLeft - (opts.reserve ?? 0);
   const blocked = new Set(opts.revisit ? [] : pathSoFar.map((st) => `${st.to.x},${st.to.y}`));
   if (p.pos && !opts.revisit) blocked.add(`${p.pos.x},${p.pos.y}`);
   const seen = new Map<string, number>([[`${b.from.x},${b.from.y}`, 0]]);
@@ -151,8 +159,9 @@ export function safestRoute(s: GameState, playerId: string, to: Coord, pathSoFar
   usePitch(s);
   const b = movementBudget(s, playerId, pathSoFar);
   if (!b) return null;
-  const p = getPlayer(s, playerId);
-  const total = b.maLeft + b.rushesLeft;
+  const p = movingPlayer(getPlayer(s, playerId));
+  if (heldInPlace(s, p)) return null;
+  const total = b.maLeft + b.rushesLeft - (opts.reserve ?? 0);
   const ball = s.ball.kind === 'ground' ? s.ball.pos : null;
   // Squares are indexed x*15+y; occupancy and markers are looked up once per square.
   const key = (c: Coord) => c.x * 15 + c.y;
@@ -272,8 +281,8 @@ export function jumpOptions(s: GameState, playerId: string, pathSoFar: PathStep[
   usePitch(s);
   const b = movementBudget(s, playerId, pathSoFar);
   if (!b || b.maLeft + b.rushesLeft < 2) return [];
-  const p = getPlayer(s, playerId);
-  if (!p.pos) return [];
+  const p = movingPlayer(getPlayer(s, playerId));
+  if (heldInPlace(s, p)) return [];
   const from = b.from;
   const out: JumpOption[] = [];
   const pRush = rushChance(s, p);
@@ -285,7 +294,8 @@ export function jumpOptions(s: GameState, playerId: string, pathSoFar: PathStep[
       const occ = playerAt(s, to);
       if (occ && occ.id !== p.id) continue;
       let best: JumpOption | null = null;
-      for (const kind of ['jump', 'leap', 'pogo'] as const) {
+      // Prefer the player's Pogo trait when both jump types pass on the same face.
+      for (const kind of ['pogo', 'jump', 'leap'] as const) {
         if (kind !== 'jump' && !canUse(p, kind)) continue;
         const over = jumpedSquare(s, p, from, to, kind);
         if (!over) continue;

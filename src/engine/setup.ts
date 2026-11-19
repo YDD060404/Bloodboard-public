@@ -24,7 +24,7 @@ export function newTeam(id: TeamId, name: string, rosterId?: string): TeamState 
 }
 
 /** FFB-correspondence revision written into new games (GameOptions.ffbParity). */
-export const FFB_PARITY = 6;
+export const FFB_PARITY = 7;
 
 export function newGame(opts: { a?: { name: string; roster?: string }; b?: { name: string; roster?: string }; seed?: number; weather?: Weather } = {}): GameState {
   return {

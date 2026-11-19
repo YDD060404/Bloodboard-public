@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createMatch, nightGoblins1150, planAction, ROSTER_BY_ID, teamCost, teamSkillPoints, validateState, validateTeamDef } from '../src/engine/index';
+import { actionOptions, createMatch, jumpOptions, nightGoblins1150, planAction, ROSTER_BY_ID, teamCost, teamSkillPoints, validateState, validateTeamDef } from '../src/engine/index';
 import type { PlayerActionInput } from '../src/engine/index';
 import { c, p, Pos, runScripted } from './helpers';
 
@@ -74,6 +74,84 @@ function scene(pos: 'squigHopper' | 'caveSquig' | 'squigWrangler' = 'squigHopper
   b.ball(c(2, 2));
   return b;
 }
+
+test('Prone Cave Squig previews Pogo at unmodified 3+ and pays both moving and blocking Rushes in the Blitz', () => {
+  const b = scene('caveSquig');
+  p(b.s, 'Q').stance = 'prone';
+  b.add('B', 'orc', 'lineman', c(10, 6), { id: 'Marker' });
+  b.add('B', 'orc', 'lineman', c(11, 7), { id: 'Obstacle', stance: 'prone' });
+  b.add('B', 'orc', 'lineman', c(18, 7), { id: 'Target' });
+  const s = b.start();
+  const landing = jumpOptions(s, 'Q').find(({ to }) => to.x === 12 && to.y === 7);
+  assert.deepEqual([landing?.kind, landing?.target, landing?.mods, landing?.rushes], ['pogo', 3, [], 0]);
+  const input: PlayerActionInput = {
+    kind: 'playerAction', playerId: 'Q', action: 'blitz', blitzTarget: 'Target', blockTarget: 'Target',
+    path: [{ kind: 'pogo', to: c(12, 7) }, ...[13, 14, 15, 16, 17].map((x) => ({ kind: 'step' as const, to: c(x, 7) }))],
+  };
+  const r = runScripted(s, input, [3, 3, 2, 2, 6, 6, 1, 1], (d) => d.options.find((o) => o.id === 'no')?.id ?? d.options[0].id);
+  assert.equal(r.status, 'completed', r.error);
+  const relevant = r.events.filter(({ data }) => ['squigRage', 'jump', 'rush'].includes(String(data?.kind)));
+  assert.deepEqual(relevant.map(({ data }) => [data?.kind, data?.target, data?.modifier]), [
+    ['squigRage', 3, 0], ['jump', 3, 0], ['rush', 2, 0], ['rush', 2, 0],
+  ]);
+  assert.ok(r.events.some(({ text }) => text.includes('stands up for free')));
+  assert.match(relevant[3].text, /Block during the Blitz/);
+  assert.equal(p(r.state, 'Target').stance, 'prone');
+});
+
+test('a Rush that pays for the Pogo is rolled before the jump, while the Block Rush is rolled after landing', () => {
+  const b = scene('caveSquig');
+  b.add('B', 'orc', 'lineman', c(18, 7), { id: 'Target' });
+  const path = [11, 12, 13, 14, 15].map((x) => ({ kind: 'step' as const, to: c(x, 7) }));
+  const s = b.start();
+  assert.equal(jumpOptions(s, 'Q', path).find(({ to }) => to.x === 17 && to.y === 7)?.rushes, 1);
+  const input: PlayerActionInput = {
+    kind: 'playerAction', playerId: 'Q', action: 'blitz', blitzTarget: 'Target', blockTarget: 'Target',
+    path: [...path, { kind: 'pogo', to: c(17, 7) }],
+  };
+  const r = runScripted(s, input, [3, 2, 3, 2, 6, 6, 1, 1], (d) => d.options.find((o) => o.id === 'no')?.id ?? d.options[0].id);
+  assert.equal(r.status, 'completed', r.error);
+  assert.deepEqual(r.events.filter(({ data }) => ['squigRage', 'jump', 'rush'].includes(String(data?.kind)))
+    .map(({ data }) => data?.kind), ['squigRage', 'rush', 'jump', 'rush']);
+  assert.equal(p(r.state, 'Target').stance, 'prone');
+});
+
+test('a Prone Cave Squig rolls Rage and then Jump Up for a compulsory adjacent Block, keeping the distant Blitz unused', () => {
+  const b = scene('caveSquig');
+  p(b.s, 'Q').stance = 'prone';
+  b.add('B', 'orc', 'lineman', c(11, 7), { id: 'Near' });
+  b.add('B', 'orc', 'lineman', c(14, 7), { id: 'Far' });
+  const s = b.start();
+  const input: PlayerActionInput = {
+    kind: 'playerAction', playerId: 'Q', action: 'blitz', blitzTarget: 'Far', blockTarget: 'Far',
+    path: [{ kind: 'pogo', to: c(12, 7) }, { kind: 'step', to: c(13, 7) }],
+  };
+  for (const die of [1, 2]) {
+    const r = runScripted(s, input, [1, die, 6, 6, 1, 1], (d) => {
+      if (d.type === 'squigRageBlock') assert.deepEqual(d.options.map((o) => o.id), ['Near']);
+      return d.options.find((o) => o.id === 'no')?.id ?? d.options[0].id;
+    });
+    assert.notEqual(r.status, 'turnover');
+    assert.notEqual(r.status, 'illegal', r.error);
+    assert.equal(r.state.turn.used.blitz, false);
+    assert.equal(p(r.state, 'Q').stance, die === 1 ? 'prone' : 'standing');
+    assert.equal(p(r.state, 'Near').stance, die === 1 ? 'standing' : 'prone');
+    assert.equal(p(r.state, 'Far').stance, 'standing');
+    assert.deepEqual(r.events.filter(({ data }) => ['squigRage', 'jumpUp', 'jump', 'rush'].includes(String(data?.kind)))
+      .map(({ data }) => [data?.kind, data?.target, data?.modifier]), [['squigRage', 3, 0], ['jumpUp', 3, 1]]);
+  }
+});
+
+test('a Prone Squig Wrangler cannot declare a regular Move or a Ball & Chain Action', () => {
+  const b = scene('squigWrangler');
+  p(b.s, 'Q').stance = 'prone';
+  const s = b.start();
+  assert.equal(actionOptions(s, p(s, 'Q')).some(({ enabled }) => enabled), false);
+  const r = runScripted(s, { kind: 'playerAction', playerId: 'Q', action: 'special', special: 'ballAndChain', facing: 'x+', path: [] }, []);
+  assert.equal(r.status, 'illegal');
+  assert.equal(p(r.state, 'Q').stance, 'prone');
+  assert.equal(r.state.rng.counter, s.rng.counter);
+});
 
 test('Standing friendly Restraint suppresses the roll at range 3, including diagonals', () => {
   const b = scene();

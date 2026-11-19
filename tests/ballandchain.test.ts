@@ -50,12 +50,31 @@ test('Ball & Chain: a D6 on the template picks the square; no Dodge is needed to
   assert.match(validateInput(s, { ...step('x+'), path: [{ to: c(11, 7), kind: 'step' }] }).join(), /movement|Throw-in Template/);
 });
 
-test('Ball & Chain: into a Standing opponent — an automatic Block', () => {
+test('Ball & Chain: a Block against a Standing opponent forces the move into their vacated square', () => {
   const s = scene((b) => b.add('B', 'orc', 'lineman', c(11, 7), { id: 'B2' }));
-  // Straight into B2: Goblin ST 2 v 3 → 2 dice, B2's coach chooses: 6,6 → POW; B2 pushed to (12,7); armour 2+2.
-  const r = runScripted(s, step('x+'), [3, 6, 6, 2, 2], first);
+  const r = runScripted(s, step('x+'), [3, 6, 6, 2, 2], (req, state) => {
+    assert.notEqual(req.type, 'followUp');
+    return first(req, state);
+  });
   assert.equal(p(r.state, 'B2').stance, 'prone', texts(r));
+  assert.deepEqual(p(r.state, 'F').pos, c(11, 7));
+  assert.equal(r.state.turn.activation?.maUsed, 1);
   assert.match(texts(r), /blocks/);
+
+  s.options = { ...s.options, ffbParity: 6 };
+  const legacy = runScripted(s, step('x+'), [3, 6, 6, 2, 2], first);
+  assert.deepEqual(p(legacy.state, 'F').pos, c(10, 7), 'older matches can replay the recorded Stay put choice');
+});
+
+test('Ball & Chain: Stand Firm prevents the push and therefore the follow-up', () => {
+  const s = scene((b) => b.add('B', 'orc', 'lineman', c(11, 7), { id: 'B2', extraSkills: [{ id: 'standFirm' }] }));
+  const choose: Chooser = (req, state) => {
+    assert.notEqual(req.type, 'followUp');
+    return req.type === 'standFirm' ? 'yes' : first(req, state);
+  };
+  const stays = runScripted(s, step('x+'), [3, 3, 3], choose);
+  assert.deepEqual([p(stays.state, 'F').pos, p(stays.state, 'B2').pos], [c(10, 7), c(11, 7)]);
+  assert.equal(stays.state.turn.activation?.maUsed, 1);
 });
 
 test('Ball & Chain: into a Prone player — Pushed Back and an Armour Roll; into the ball — it Bounces (no Turnover)', () => {

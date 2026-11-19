@@ -937,6 +937,9 @@ function resolvePush(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: 
     }
     if (fend) {
       ctx.emit('push', `${label(def)} uses Fend: no Follow-up.`, { page: 128, title: 'Fend' });
+    } else if (bc.ballAndChain && ffbParity(s, 7)) {
+      followed = true;
+      ctx.emit('note', 'Ball & Chain: the player must move into the vacated square.', { page: 124, title: 'Ball & Chain' });
     } else if (frenzy) {
       followed = true;
       ctx.emit('note', 'Frenzy: the blocker must Follow-up.', { page: 128, title: 'Frenzy' });
