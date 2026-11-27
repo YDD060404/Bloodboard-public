@@ -120,7 +120,7 @@ export function renderTray(app: App): HTMLElement {
     return wrap;
   }
   if (!pb || !pb.events.some((e) => e.dice?.length)) {
-    wrap.appendChild(h('div', { class: 'trayhead' }, h('span', { class: 'traytitle' }, 'Dice tray'), h('span', { class: 'small muted' }, pb ? 'No dice were rolled for the last action.' : 'Every die rolled appears here when an action is confirmed. Planning never rolls dice.'), toggles));
+    wrap.appendChild(h('div', { class: 'trayhead' }, h('span', { class: 'traytitle' }, 'Dice tray'), h('span', { class: 'small muted tray-intro' }, pb ? 'No dice were rolled for the last action.' : 'Every die rolled appears here when an action is confirmed. Planning never rolls dice.'), toggles));
     const idle = idleControls(app) ?? matchStepBar(app);
     if (idle) wrap.appendChild(idle);
     return wrap;

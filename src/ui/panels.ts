@@ -38,7 +38,7 @@ export function renderScoreboard(app: App): HTMLElement {
     return h(
       'div',
       { class: `sb-team ${active ? 'active' : ''} ${t === 'B' ? 'right' : ''}`, style: `--c:${t === 'B' && awayKit ? awayKit : tm.color};--a:${tm.accent}` },
-      h('div', { class: 'sb-name' }, h('span', { class: 'sb-swatch' }), tm.name, isComputerTeam(app, t) ? h('span', { class: 'sb-cpu', title: 'Coached by the computer' }, 'COMPUTER') : null, active ? h('span', { class: 'sb-turnflag' }, 'TO PLAY') : null),
+      h('div', { class: 'sb-name' }, h('span', { class: 'sb-swatch' }), h('span', { class: 'sb-team-name', title: tm.name }, tm.name), isComputerTeam(app, t) ? h('span', { class: 'sb-cpu', title: 'Coached by the computer' }, 'COMPUTER') : null, active ? h('span', { class: 'sb-turnflag' }, 'TO PLAY') : null),
       h(
         'div',
         { class: 'sb-meta' },

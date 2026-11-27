@@ -1,7 +1,23 @@
+import { existsSync } from 'node:fs';
 // Playwright is a developer-only dependency (npm install --save-dev playwright).
 // PLAYWRIGHT_MODULE can point at another installation.
 const pw = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { chromium } = pw.default ?? pw;
+export async function launchTestBrowser() {
+  const isMac = process.platform === 'darwin';
+  if (isMac && process.env.CODEX_SANDBOX === 'seatbelt') {
+    throw new Error('Chrome was not started. Rerun this browser test with permission to launch local applications (require_escalated in Codex).');
+  }
+  if (process.env.BB_CHROMIUM) return chromium.launch({ executablePath: process.env.BB_CHROMIUM });
+  try {
+    return await chromium.launch();
+  } catch (error) {
+    const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+    if (!isMac || !error.message.includes("Executable doesn't exist at ") || !existsSync(macChrome)) throw error;
+    return chromium.launch({ executablePath: macChrome });
+  }
+}
+
 export const SQ = 34, MARGIN = 22, W = 26, H = 15;
 export async function open(opts = {}) {
   const url = 'file://' + process.cwd() + '/dist/web/index.html';

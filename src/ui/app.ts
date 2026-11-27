@@ -292,6 +292,8 @@ export type TeamFormat = 'standard' | 'sevens';
 type Listener = () => void;
 
 const PREFS_KEY = 'bloodboard.prefs.v2';
+const TOUCH_PITCH_QUERY = '(pointer: coarse) and (max-width: 960px)';
+const MOBILE_PITCH_QUERY = `(max-width: 700px), ${TOUCH_PITCH_QUERY}`;
 
 function loadPrefs(): { arena?: ArenaChoice; pitchZoom?: number; pitchFit?: boolean; pitchOrientation?: 'horizontal' | 'vertical'; pauseDice?: boolean; animate?: boolean; showReach?: boolean; computerFast?: boolean; computerSpeed?: ComputerSpeed; computerExplain?: boolean; logOpen?: boolean; legendOpen?: boolean; advisorAi?: string } {
   try {
@@ -317,6 +319,9 @@ export class App {
   private listeners: Listener[] = [];
   private planSeq = 0;
   private playSeq = 0;
+  private readonly mobilePitchMedia = window.matchMedia(MOBILE_PITCH_QUERY);
+  private readonly portraitPitchMedia = window.matchMedia(`${TOUCH_PITCH_QUERY} and (orientation: portrait)`);
+  private preferredPitchOrientation?: AppState['pitchOrientation'];
   /** Called after every execution (lessons check their objective). */
   onExecuted: ((res: ExecutionResult) => void) | null = null;
 
@@ -325,6 +330,9 @@ export class App {
     this.teamStore = createStore('Teams');
     this.progressStore = createStore('Progress');
     const prefs = loadPrefs();
+    if (prefs.pitchOrientation === 'vertical' || prefs.pitchOrientation === 'horizontal') {
+      this.preferredPitchOrientation = prefs.pitchOrientation;
+    }
     this.st = {
       screen: 'home',
       ctx: { kind: 'practice', name: 'Untitled', start: game },
@@ -339,7 +347,7 @@ export class App {
       followUp: true,
       showTZ: false,
       showReach: prefs.showReach ?? true,
-      pitchOrientation: prefs.pitchOrientation === 'vertical' ? 'vertical' : 'horizontal',
+      pitchOrientation: this.preferredPitchOrientation ?? this.defaultPitchOrientation(),
       pitchZoom: typeof prefs.pitchZoom === 'number' && Number.isFinite(prefs.pitchZoom) ? Math.max(0.75, Math.min(2, prefs.pitchZoom)) : 1,
       arena: arenaChoice(prefs.arena),
       pitchFit: prefs.pitchFit === true,
@@ -377,11 +385,40 @@ export class App {
       teamDirty: false,
       teamSel: null,
     };
+    const updatePitchView = () => {
+      this.st.pitchOrientation = this.preferredPitchOrientation ?? this.defaultPitchOrientation();
+      this.emit();
+    };
+    this.mobilePitchMedia.addEventListener('change', updatePitchView);
+    this.portraitPitchMedia.addEventListener('change', updatePitchView);
+  }
+
+  private defaultPitchOrientation(): AppState['pitchOrientation'] {
+    return this.portraitPitchMedia.matches ? 'vertical' : 'horizontal';
+  }
+
+  get mobilePitchLayout(): boolean {
+    return this.mobilePitchMedia.matches;
+  }
+
+  get hasPitchZoom(): boolean {
+    return this.st.pitchOrientation === 'vertical' || this.mobilePitchLayout;
+  }
+
+  usesTouchPan(pointerType: string): boolean {
+    return pointerType === 'touch' && this.mobilePitchLayout;
+  }
+
+  setPitchOrientation(orientation: AppState['pitchOrientation']) {
+    this.preferredPitchOrientation = orientation;
+    this.st.pitchOrientation = orientation;
+    this.savePrefs();
+    this.emit();
   }
 
   savePrefs() {
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ arena: this.st.arena, pitchZoom: this.st.pitchZoom, pitchFit: this.st.pitchFit, pitchOrientation: this.st.pitchOrientation, pauseDice: this.st.pauseDice, animate: this.st.animate, showReach: this.st.showReach, computerFast: this.st.computer.fast, computerSpeed: this.st.computer.speed, computerExplain: this.st.computer.explain, logOpen: this.st.logOpen, legendOpen: this.st.legendOpen, advisorAi: this.st.computer.advisorAi }));
+      localStorage.setItem(PREFS_KEY, JSON.stringify({ arena: this.st.arena, pitchZoom: this.st.pitchZoom, pitchFit: this.st.pitchFit, pitchOrientation: this.preferredPitchOrientation, pauseDice: this.st.pauseDice, animate: this.st.animate, showReach: this.st.showReach, computerFast: this.st.computer.fast, computerSpeed: this.st.computer.speed, computerExplain: this.st.computer.explain, logOpen: this.st.logOpen, legendOpen: this.st.legendOpen, advisorAi: this.st.computer.advisorAi }));
     } catch {
       /* preferences are optional */
     }

@@ -3123,3 +3123,149 @@ button[data-action="special"] { --action-position: 0.0% 100%; }
   .home .hero .muted { max-width: 17em; }
   .home .hero h1 { font-size: 24px; }
 }
+
+.game-toolbar { display: contents; }
+.phone-panes, .phone-menu-toggle, .phone-menu-scrim { display: none; }
+
+@media (max-width: 700px), (pointer: coarse) and (max-width: 960px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    height: 100vh;
+    height: 100dvh;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  .screenhost, .boardscreen, .pitchwrap, .board-rail, .main { min-width: 0; }
+  .topbar {
+    position: relative; z-index: 11; gap: 8px; padding: 2px 10px;
+    flex-wrap: nowrap; -webkit-app-region: initial;
+  }
+  .topbar .brand { margin-right: auto; min-height: 40px; }
+  .topbar .brand .subtitle { display: none; }
+  .topbar .phone-menu-toggle { display: inline-block; min-height: 38px; }
+  #broadboard-language-toggle { min-height: 38px; }
+  .topbar .game-toolbar {
+    display: none; position: absolute; left: 0; right: 0; top: 100%;
+    align-items: center; flex-wrap: wrap; gap: 7px; padding: 10px;
+    max-height: 75vh; max-height: 75dvh; overflow-y: auto;
+    border-bottom: 1px solid #947449; background: var(--panel); box-shadow: 0 7px 14px #100f1288;
+  }
+  .topbar.phone-menu-open .game-toolbar { display: flex; }
+  .topbar.phone-menu-open ~ .phone-menu-scrim {
+    display: block; position: fixed; inset: 0; z-index: 10; border: 0; background: #100e1459;
+  }
+  .toasthost { bottom: calc(50px + env(safe-area-inset-bottom)); pointer-events: none; }
+  .topbar .nav, .topbar .menu { margin: 0; gap: 4px; flex-wrap: wrap; }
+  .topbar .game-toolbar .btn, .topbar .segbtn, .topbar .arena-control select { min-height: 40px; }
+  .topbar .docname { max-width: 100%; }
+  .topbar .dropdown .dropmenu { z-index: 2; }
+  .home, .learn, .teamsscreen { padding: 12px 10px 24px; }
+  .screenhost .newmatch { margin: 6px auto; width: calc(100% - 12px); }
+  .screenhost .setupsides { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+  .screenhost .setupside, .teamsscreen > *, .modal, .setuprow > *, .field { min-width: 0; }
+  .screenhost .field, .screenhost select, .screenhost input, .modal select, .modal input { max-width: 100%; }
+  .setuprow, .newmatch .btnrow, .seg, .row-between { flex-wrap: wrap; }
+  .screenhost table.roster { display: block; max-width: 100%; overflow-x: auto; }
+  .screenhost .btn, .screenhost .segbtn, .modal .btn, .modal .segbtn { min-height: 40px; }
+  .screenhost select, .modal select, .modal input:not([type=checkbox]), .screenhost input:not([type=checkbox]):not([type=color]) {
+    min-height: 40px; font-size: 16px;
+  }
+  .modal, .modal.wide { width: min(94vw, 650px); max-height: 90vh; max-height: 90dvh; padding: 12px; }
+  .modal .formgrid label { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-block: 5px; }
+  .modal .formgrid input, .modal .formgrid select { flex: 1 1 10em; min-width: 0; }
+  .boardscreen, .boardscreen.log-collapsed {
+    grid-template: 'score' auto 'play' minmax(0, 1fr) 'tabs' auto / minmax(0, 1fr);
+    overflow: hidden;
+  }
+  .scorewrap { grid-area: score; }
+  .boardscreen .main { grid-area: play; display: grid; grid-template: 'pane' minmax(0,1fr) / minmax(0,1fr); }
+  .boardscreen .pitchwrap, .boardscreen .board-rail { grid-area: pane; }
+  .boardscreen .board-rail, .boardscreen .log { visibility: hidden; pointer-events: none; }
+  .boardscreen .board-rail, .boardscreen.log-collapsed .log {
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  .boardscreen .board-rail { display: block; z-index: 1; border-left: 0; background: var(--panel); }
+  .boardscreen .board-rail .inspectionhost { max-height: none; overflow: visible; }
+  .boardscreen .log { grid-area: play; z-index: 2; background: var(--bg); }
+  .boardscreen:not([data-mobile-pane="pitch"]) .pitchwrap { visibility: hidden; pointer-events: none; }
+  .boardscreen[data-mobile-pane="rail"] .board-rail, .boardscreen[data-mobile-pane="log"] .log { visibility: visible; pointer-events: auto; }
+  .phone-panes {
+    display: grid; grid-area: tabs; grid-template-columns: repeat(3,minmax(0,1fr));
+    gap: 1px; border-top: 1px solid var(--line); background: var(--line);
+  }
+  .phone-panes button {
+    min-height: 44px; border: none; border-top: 2px solid transparent; background: var(--panel);
+    color: var(--muted); font-weight: 650; cursor: pointer;
+  }
+  .phone-panes button[aria-pressed=true] { color: var(--accent2); background: #342b28; border-top-color: var(--accent); }
+  .scoreboard {
+    grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
+    grid-template-areas: 'home score away' 'phase phase weather';
+    gap: 2px 6px; padding: 4px 6px;
+  }
+  .sb-team { grid-area: home; min-width: 0; flex-direction: column; align-items: flex-start; gap: 2px; padding: 3px 5px; }
+  .sb-team.right { grid-area: away; flex-direction: column; align-items: flex-end; }
+  .sb-name { flex-wrap: nowrap; max-width: 100%; min-width: 0; gap: 4px; font-size: 13px; }
+  .sb-team-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sb-swatch { width: 8px; height: 8px; flex: none; }
+  .sb-name .sb-cpu { font-size: 8px; }
+  .sb-name .sb-turnflag { display: none; }
+  .sb-team.active .sb-team-name { color: var(--accent2); }
+  .sb-meta { flex-wrap: wrap; gap: 2px 4px; font-size: 10px; line-height: 1.1; }
+  .sb-meta .sep { display: none; }
+  .sb-meta .ui-icon { display: none; }
+  .sb-meta .rr { width: 6px; height: 7px; margin-left: 1px; }
+  .sb-mid, .sb-midrow { display: contents; }
+  .sb-mid .sb-variant { display: none; }
+  .sb-score { grid-area: score; align-self: center; font-size: 20px; gap: 5px; white-space: nowrap; }
+  .sb-midrow > .pill { grid-area: phase; justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 10px; }
+  .sb-weather { grid-area: weather; justify-content: flex-end; min-width: 0; gap: 4px; font-size: 10px; }
+  .sb-weather > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pitchwrap { padding: 3px 4px; gap: 3px; }
+  .pitchtools { order: 1; gap: 4px; }
+  .pitchtools .pitch-scroll-hint { display: none; }
+  .pitchtools .btn { min-height: 34px; min-width: 34px; }
+  .pitchhost { order: 2; min-width: 0; touch-action: pan-x pan-y pinch-zoom; }
+  .pitchhost.pitch-scroll { scrollbar-gutter: auto; }
+  .pitchhost .pitch { filter: none; }
+  .trayhost { order: 3; max-height: 30vh; max-height: 30dvh; overflow: auto; overscroll-behavior: contain; }
+  .legend { order: 4; max-height: 18vh; overflow: auto; }
+  .legend-toggle { margin: 0; min-height: 24px; }
+  .tray { border-radius: 5px; padding: 4px 6px; gap: 4px; }
+  .trayhead { gap: 3px 7px; }
+  .trayidle, .trayctl { min-width: 0; }
+  .traybody, .tray.active .traybody, .traygroup, .traydecision, .planodds { min-width: 0; flex-basis: 100%; }
+  .traygroup { flex-wrap: wrap; }
+  .tray .traydecision .trayq, .traytext, .trayafter { min-width: 0; }
+  .tray .trayidle, .tray .trayctl, .trayidle .trayactions { justify-content: flex-start; margin-left: 0; }
+  .tray .btn, .board-rail .btn { min-height: 40px; }
+  #tray-cancel + .small.muted, .trayhead .tray-intro { display: none; }
+  .btnchip, .offpitch .palbtns .btn, .dugout-player.draggable { touch-action: manipulation; }
+}
+@media (max-width: 700px) {
+  .screenhost .teamsscreen, .screenhost .courses { grid-template-columns: minmax(0,1fr); }
+  .screenhost .seg { min-width: 0; }
+}
+@media (pointer: coarse) and (orientation: landscape) and (max-width: 960px) {
+  .pitchwrap { display: grid; grid-template-columns: minmax(0,1fr) minmax(165px,30%); grid-template-rows: auto minmax(0,1fr) auto; }
+  .pitchwrap .pitchhost { grid-row: 1 / -1; grid-column: 1; }
+  .pitchwrap .pitchtools { grid-row: 1; grid-column: 2; }
+  .pitchwrap .trayhost { grid-row: 2; grid-column: 2; max-height: none; }
+  .pitchwrap .legend { grid-row: 3; grid-column: 2; }
+  .phone-panes button { min-height: 37px; }
+}
+
+
+/* Keep the benches in the sideline pane while the entire pitch width is available to touch. */
+@media (max-width: 700px), (pointer: coarse) and (max-width: 960px) {
+  .pitchwrap > .pitcharena { display: none; }
+  .boardscreen[data-mobile-pane="rail"] .main > .board-rail { display: block; border-left: 0; }
+  .boardscreen .board-rail .inspectionhost { height: auto; }
+  .boardscreen .board-rail > :is(.side, .sideline) { overflow: visible; }
+  .phone-dugouts { display: grid; gap: 8px; padding: 8px; }
+  .phone-dugouts .dugout-team { height: auto; }
+  .phone-dugouts .dugout-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .phone-dugouts .dugout-group-head { flex-wrap: wrap; }
+  .phone-dugouts .dugout-players { overflow: visible; }
+  .phone-dugouts .dugout-player { flex-basis: 44px; min-width: 44px; min-height: 44px; }
+  .phone-dugouts .dugout-sent-off { max-width: 50%; }
+}

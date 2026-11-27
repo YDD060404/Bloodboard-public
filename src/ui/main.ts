@@ -104,19 +104,65 @@ export function boot(root: HTMLElement): App {
     'div',
     { class: 'layout' },
     h('header', { class: 'topbar' }),
+    h('button', { type: 'button', class: 'phone-menu-scrim', 'aria-label': 'Close menu', onclick: () => phoneMenu(false) }),
     h('div', { class: 'screenhost' }),
     h(
       'div',
-      { class: 'boardscreen' },
+      { class: 'boardscreen', 'data-mobile-pane': 'pitch' },
       h('div', { class: 'scorewrap' }),
       h('main', { class: 'main' }, h('section', { class: 'pitchwrap' }, h('div', { class: 'trayhost' }), h('div', { class: 'pitchtools' }), h('div', { class: 'pitcharena' }, h('div', { class: 'pitch-dugout dugout-a' }), h('div', { class: 'pitchhost' }), h('div', { class: 'pitch-dugout dugout-b' })), h('div', { class: 'legend' })), h('div', { class: 'board-rail' }, h('aside', { class: 'sideline' }, h('div', { class: 'inspectionhost' })), h('aside', { class: 'side' }))),
       h('section', { class: 'log' }),
+      h('nav', { class: 'phone-panes', 'aria-label': 'Match panels' },
+        ([['pitch', 'Pitch', 'board'], ['rail', 'Sideline', 'teams'], ['log', 'Action log', 'learn']] as const).map(([pane, label, icon]) =>
+          h('button', { type: 'button', 'data-pane': pane, 'aria-pressed': String(pane === 'pitch'), onclick: () => showPhonePane(pane) }, uiIcon(icon), label))),
     ),
     h('div', { class: 'modalhost' }),
     h('div', { class: 'toasthost' }),
   );
   root.appendChild(layout);
   const $ = (sel: string) => layout.querySelector(sel) as HTMLElement;
+
+  const arena = $('.pitcharena');
+  const pitchHost = $('.pitchhost');
+  const dugoutA = $('.dugout-a');
+  const dugoutB = $('.dugout-b');
+  const phoneDugouts = h('div', { class: 'phone-dugouts' });
+  const phoneLayout = window.matchMedia('(max-width: 700px), (pointer: coarse) and (max-width: 960px)');
+  function dockDugouts() {
+    if (phoneLayout.matches === phoneDugouts.isConnected) return false;
+    if (phoneLayout.matches) {
+      phoneDugouts.append(dugoutA, dugoutB);
+      $('.board-rail').prepend(phoneDugouts);
+      arena.before(pitchHost);
+    } else {
+      arena.append(dugoutA, pitchHost, dugoutB);
+      phoneDugouts.remove();
+    }
+    return true;
+  }
+  phoneLayout.addEventListener('change', () => { if (dockDugouts()) app.emit(); });
+
+  function showPhonePane(pane: 'pitch' | 'rail' | 'log') {
+    const board = $('.boardscreen');
+    board.dataset.mobilePane = pane;
+    for (const button of board.querySelectorAll<HTMLButtonElement>('.phone-panes button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.pane === pane));
+    }
+    if (pane === 'log' && !app.st.logOpen) app.set({ logOpen: true });
+  }
+
+  let phoneMenuOpen = false;
+  function phoneMenu(open: boolean) {
+    phoneMenuOpen = open;
+    $('.topbar').classList.toggle('phone-menu-open', open);
+    layout.querySelector('#phone-menu-toggle')?.setAttribute('aria-expanded', String(open));
+  }
+  // Plan details live in the inspector. On a phone it has its own pane.
+  $('.trayhost').addEventListener('click', ev => {
+    if ((ev.target as Element).closest('#tray-review') && $('.phone-panes').offsetHeight > 0) {
+      showPhonePane('rail');
+    }
+  }, true);
 
   let fileMenuOpen = false;
   let benchHoverId: string | null = null;
@@ -134,17 +180,35 @@ export function boot(root: HTMLElement): App {
     host.appendChild(renderInspection(app, id, !!(benchHoverId || hoverPlayer)));
   }
   document.addEventListener('pointerdown', (ev) => {
+    if (phoneMenuOpen && !(ev.target as Element | null)?.closest('.topbar')) phoneMenu(false);
     if (fileMenuOpen && !(ev.target as Element | null)?.closest?.('.dropdown')) {
       fileMenuOpen = false;
       topbar();
     }
   });
 
+  layout.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && phoneMenuOpen) {
+      ev.stopPropagation();
+      phoneMenu(false);
+      layout.querySelector<HTMLButtonElement>('#phone-menu-toggle')?.focus();
+    }
+  });
+
   function topbar() {
-    const t = $('.topbar');
-    clear(t);
+    const header = $('.topbar');
+    clear(header);
     const st = app.st;
-    t.appendChild(h('button', { class: 'brand linkbtn', title: 'Home', onclick: () => app.set({ screen: 'home', modal: null }) }, uiIcon('exhibition'), h('div', null, h('div', { class: 'title' }, 'Bloodboard Unified'), h('div', { class: 'subtitle' }, `Browser edition · ${E.BUILD_FINGERPRINT.version}`))));
+    header.appendChild(h('button', { class: 'brand linkbtn', title: 'Home', onclick: () => { phoneMenu(false); app.set({ screen: 'home', modal: null }); } }, uiIcon('exhibition'), h('div', null, h('div', { class: 'title' }, 'Bloodboard Unified'), h('div', { class: 'subtitle' }, `Browser edition · ${E.BUILD_FINGERPRINT.version}`))));
+    header.appendChild(h('button', { type: 'button', class: 'btn phone-menu-toggle', id: 'phone-menu-toggle', 'aria-expanded': String(phoneMenuOpen), 'aria-controls': 'game-toolbar', onclick: () => phoneMenu(!phoneMenuOpen) }, 'Menu'));
+    const t = h('div', { id: 'game-toolbar', class: 'game-toolbar' });
+    header.appendChild(t);
+    // Regular commands dismiss the phone menu. The File button opens its own submenu.
+    t.addEventListener('click', ev => {
+      const b = (ev.target as Element).closest('button');
+      if (b && b.id !== 'file-menu-btn') phoneMenu(false);
+    }, true);
+    t.addEventListener('change', () => phoneMenu(false));
     const nav = h(
       'div',
       { class: 'seg nav' },
@@ -200,7 +264,7 @@ export function boot(root: HTMLElement): App {
     }
     menu.appendChild(h('button', { class: `btn small ${st.showTZ ? 'on' : ''}`, title: 'Toggle Tackle Zone shading (T)', onclick: () => app.set({ showTZ: !st.showTZ }) }, 'Tackle zones'));
     menu.appendChild(h('button', { class: `btn small ${st.showReach ? 'on' : ''}`, title: 'Toggle the movement area of the selected player (R)', onclick: () => { app.st.showReach = !st.showReach; app.savePrefs(); app.emit(); } }, 'Move area'));
-    menu.appendChild(h('button', { class: `btn small ${st.pitchOrientation === 'vertical' ? 'on' : ''}`, id: 'pitch-orientation-toggle', 'aria-pressed': st.pitchOrientation === 'vertical' ? 'true' : 'false', title: 'Switch between horizontal and vertical pitch views', onclick: () => { app.st.pitchOrientation = st.pitchOrientation === 'vertical' ? 'horizontal' : 'vertical'; app.savePrefs(); app.emit(); } }, st.pitchOrientation === 'vertical' ? 'Horizontal pitch' : 'Vertical pitch'));
+    menu.appendChild(h('button', { class: `btn small ${st.pitchOrientation === 'vertical' ? 'on' : ''}`, id: 'pitch-orientation-toggle', 'aria-pressed': st.pitchOrientation === 'vertical' ? 'true' : 'false', title: 'Switch between horizontal and vertical pitch views', onclick: () => app.setPitchOrientation(st.pitchOrientation === 'vertical' ? 'horizontal' : 'vertical') }, st.pitchOrientation === 'vertical' ? 'Horizontal pitch' : 'Vertical pitch'));
     menu.appendChild(h('button', { class: 'btn small ghost', onclick: () => app.set({ modal: { kind: 'help' } }) }, 'Help'));
     const ground = h('select', { id: 'arena-select', 'aria-label': 'Pitch theme', title: 'Pitch theme',
       onchange: (event: Event) => { st.arena = arenaChoice((event.target as HTMLSelectElement).value); app.savePrefs(); app.emit(); } },
@@ -300,8 +364,8 @@ export function boot(root: HTMLElement): App {
     const tools = $('.pitchtools');
     clear(tools);
     const st = app.st;
-    tools.style.display = st.pitchOrientation === 'vertical' ? '' : 'none';
-    if (st.pitchOrientation !== 'vertical') return;
+    tools.style.display = app.hasPitchZoom ? '' : 'none';
+    if (!app.hasPitchZoom) return;
     const zoom = (delta: number) => {
       st.pitchZoom = Math.max(0.75, Math.min(2, Math.round((st.pitchZoom + delta) * 100) / 100));
       st.pitchFit = false;
@@ -330,9 +394,11 @@ export function boot(root: HTMLElement): App {
   }
 
   function render() {
+    dockDugouts();
     topbar();
     const onBoard = app.st.screen === 'board';
     $('.boardscreen').style.display = onBoard ? '' : 'none';
+    if (!onBoard && $('.boardscreen').dataset.mobilePane !== 'pitch') showPhonePane('pitch');
     $('.boardscreen').classList.toggle('log-collapsed', !app.st.logOpen);
     $('.main').classList.toggle('vertical-layout', app.st.pitchOrientation === 'vertical');
     const sh = $('.screenhost');
@@ -352,18 +418,18 @@ export function boot(root: HTMLElement): App {
       renderPitch(app, $('.pitchhost'));
       legend();
       inspect(true);
-      const dugouts = $('.pitcharena');
       const shown = app.displayGame();
       const dugoutKey = JSON.stringify([app.st.ctx.kind, app.st.view, app.st.selected, app.st.setupDraft?.team, app.playbackActive(), controlledElsewhere(app, 'A'), controlledElsewhere(app, 'B'), shown.teams, shown.players.filter(p => p.location !== 'pitch'), shown.players.map(p => [p.id, p.team, p.location])]);
       if (lastDugoutKey !== dugoutKey) {
         lastDugoutKey = dugoutKey;
-        const benchScroll = [...dugouts.querySelectorAll<HTMLElement>('.dugout-players')].map(el => el.scrollTop);
+        const benchLists = () => [dugoutA, dugoutB].flatMap(host => [...host.querySelectorAll<HTMLElement>('.dugout-players')]);
+        const benchScroll = benchLists().map(el => el.scrollTop);
         for (const team of ['A', 'B'] as const) {
           const host = $('.dugout-' + team.toLowerCase());
           clear(host);
           host.appendChild(renderDugout(app, team, id => { benchHoverId = id; inspect(); }));
         }
-        [...dugouts.querySelectorAll<HTMLElement>('.dugout-players')].forEach((el, i) => { el.scrollTop = benchScroll[i] ?? 0; });
+        benchLists().forEach((el, i) => { el.scrollTop = benchScroll[i] ?? 0; });
       }
       const side = $('.side');
       const scroll = side.scrollTop;
@@ -396,7 +462,6 @@ export function boot(root: HTMLElement): App {
   // (`squareFromPoint`), not from getScreenCTM, which WebKit reports
   // inconsistently for a zoomed page (the Mac app's View ▸ Zoom).
   // ---------------------------------------------------------------------------
-  let press: { id: number; x: number; y: number } | null = null;
   let hoverFrame = 0;
 
   function squareAtPoint(x: number, y: number): Coord | null {
@@ -430,43 +495,74 @@ export function boot(root: HTMLElement): App {
 
   function initPitchInput() {
     const host = $('.pitchhost');
+    let press: { id: number; touch?: { x: number; y: number; square: Coord; scrollLeft: number; scrollTop: number } } | null = null;
+    const tapDistance = 8;
+    let lastScroll = -Infinity;
+    let previousScrollLeft = host.scrollLeft;
+    let previousScrollTop = host.scrollTop;
+    host.addEventListener('scroll', () => {
+      if (previousScrollLeft === host.scrollLeft && previousScrollTop === host.scrollTop) return;
+      previousScrollLeft = host.scrollLeft;
+      previousScrollTop = host.scrollTop;
+      lastScroll = performance.now();
+    }, { passive: true });
     host.addEventListener('pointerdown', (ev) => {
       if (app.st.ctx.kind === 'replay') return;
       if (ev.button !== 0) return;
+      const touch = app.usesTouchPan(ev.pointerType);
+      if (touch && (!ev.isPrimary || performance.now() - lastScroll < 100)) {
+        // A second finger or a touch that stops the pitch's momentum is not a tap.
+        if (press?.touch) press = null;
+        return;
+      }
       const c = squareAtPoint(ev.clientX, ev.clientY);
       if (!c) return;
-      // Keep WebKit from starting a text selection or a native drag on the board;
-      // blur a focused field so keyboard shortcuts (Delete, Enter) reach the board.
-      ev.preventDefault();
-      const fe = document.activeElement as HTMLElement | null;
-      if (fe && fe !== document.body && /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(fe.tagName)) fe.blur();
-      press = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+      press = { id: ev.pointerId };
+      if (touch) {
+        press.touch = { x: ev.clientX, y: ev.clientY, square: c, scrollLeft: host.scrollLeft, scrollTop: host.scrollTop };
+      } else {
+        // Suppress native dragging and let keyboard shortcuts reach the board.
+        ev.preventDefault();
+        const fe = document.activeElement as HTMLElement | null;
+        if (fe && fe !== document.body && /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(fe.tagName)) fe.blur();
+      }
       try {
         host.setPointerCapture(ev.pointerId);
       } catch {
         /* capture is optional */
       }
+      if (touch) return;
       const dp = draggableAt(c);
       if (dp) armDrag(app, ev, dp.id, dp.label);
     });
     host.addEventListener('pointermove', (ev) => {
+      if (app.usesTouchPan(ev.pointerType)) {
+        const touch = press?.id === ev.pointerId ? press.touch : undefined;
+        if (touch && Math.hypot(ev.clientX - touch.x, ev.clientY - touch.y) >= tapDistance) press = null;
+        return;
+      }
       if (dragging()) return; // the drag handler updates the hover square
       setHover(squareAtPoint(ev.clientX, ev.clientY));
     });
     host.addEventListener('pointerup', (ev) => {
-      if (app.st.ctx.kind === 'replay') { press = null; return; }
       if (!press || press.id !== ev.pointerId) return;
+      const { touch } = press;
       press = null;
+      if (app.st.screen !== 'board' || app.st.ctx.kind === 'replay') return;
       const c = squareAtPoint(ev.clientX, ev.clientY);
+      if (!c) return;
+      if (touch && (c.x !== touch.square.x || c.y !== touch.square.y ||
+          Math.hypot(ev.clientX - touch.x, ev.clientY - touch.y) >= tapDistance ||
+          host.scrollLeft !== touch.scrollLeft || host.scrollTop !== touch.scrollTop)) return;
       clickMods.select = ev.shiftKey || ev.metaKey || ev.ctrlKey;
-      if (c) boardClick(c);
+      boardClick(c);
       clickMods.select = false;
     });
-    host.addEventListener('pointercancel', () => {
-      press = null;
-    });
-    host.addEventListener('pointerleave', () => {
-      if (!press && !dragging()) setHover(null);
+    const cancelPress = (ev: PointerEvent) => { if (press?.id === ev.pointerId) press = null; };
+    host.addEventListener('pointercancel', cancelPress);
+    host.addEventListener('lostpointercapture', cancelPress);
+    host.addEventListener('pointerleave', (ev) => {
+      if (!app.usesTouchPan(ev.pointerType) && !press && !dragging()) setHover(null);
     });
     setDragHooks({ squareAt: squareAtPoint, drop: dropPlayer });
   }

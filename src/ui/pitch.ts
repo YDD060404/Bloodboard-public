@@ -342,7 +342,7 @@ export function renderPitch(app: App, host: HTMLElement): void {
   W = geo.w;
   H = geo.h;
   const sevens = E.isSevens(g);
-  const oldScroll = { x: host.scrollLeft, y: host.scrollTop, key: host.dataset.viewKey };
+  const oldScroll = { x: host.scrollLeft, y: host.scrollTop, key: host.dataset.viewKey, zoom: Number(host.dataset.viewZoom) };
   clear(host);
   const crop = cropFor(app);
   const vb = crop ? `${MARGIN + crop.x0 * SQ - 26} ${MARGIN + crop.y0 * SQ - 24} ${crop.w * SQ + 34} ${crop.h * SQ + 30}` : `0 0 ${W * SQ + 2 * MARGIN} ${H * SQ + 2 * MARGIN}`;
@@ -354,13 +354,14 @@ export function renderPitch(app: App, host: HTMLElement): void {
   const displayVB = vertical ? (counterClockwise ? [vy, pitchWidth - vx - vw, vh, vw] : [pitchHeight - vy - vh, vx, vh, vw]).join(' ') : vb;
   const arena = resolveArena(st.arena, g.teams.A.rosterId);
   const svg = s('svg', { viewBox: displayVB, 'data-arena': arena, 'data-orientation': st.pitchOrientation, 'data-pitch-height': pitchHeight, 'data-pitch-width': pitchWidth, 'data-home-team': homeTeam, 'data-pitch-cols': W, 'data-pitch-rows': H, class: `pitch ${crop ? 'cropped' : ''}${sevens ? ' sevens' : ''}${vertical ? ' vertical' : ''}`, role: 'img', 'aria-label': sevens ? 'Blood Bowl Sevens pitch (20 × 11)' : 'Blood Bowl pitch' });
-  const scrollable = vertical && !st.pitchFit;
+  const scrollable = app.hasPitchZoom && !st.pitchFit;
   host.classList.toggle('pitch-scroll', scrollable);
-  const viewKey = `${st.pitchOrientation}:${homeTeam}:${displayVB}:${scrollable ? st.pitchZoom : 'fit'}`;
+  const viewKey = `${st.matchId ?? st.ctx.kind}:${st.pitchOrientation}:${homeTeam}:${displayVB}`;
   host.dataset.viewKey = viewKey;
+  host.dataset.viewZoom = scrollable ? String(st.pitchZoom) : '';
   if (scrollable) {
-    svg.style.width = `${vh * st.pitchZoom}px`;
-    svg.style.height = `${vw * st.pitchZoom}px`;
+    svg.style.width = `${(vertical ? vh : vw) * st.pitchZoom}px`;
+    svg.style.height = `${(vertical ? vw : vh) * st.pitchZoom}px`;
   }
   const defs = s('defs');
   const { A, B, awayKit } = playerKitColors(g.teams.A.color, g.teams.B.color, g.teams.B.accent);
@@ -659,17 +660,21 @@ export function renderPitch(app: App, host: HTMLElement): void {
   }
   host.appendChild(svg);
   if (scrollable) {
-    if (oldScroll.key === viewKey) {
+    if (oldScroll.key === viewKey && oldScroll.zoom > 0) {
       // Hover and animation redraw the SVG; retain the viewport instead of jumping to the top.
-      host.scrollLeft = oldScroll.x;
-      host.scrollTop = oldScroll.y;
+      const scale = st.pitchZoom / oldScroll.zoom;
+      host.scrollLeft = (oldScroll.x + host.clientWidth / 2) * scale - host.clientWidth / 2;
+      host.scrollTop = (oldScroll.y + host.clientHeight / 2) * scale - host.clientHeight / 2;
     } else {
       const carrierId = g.ball.kind === 'held' ? g.ball.playerId : null;
       const holder = carrierId ? g.players.find(p => p.id === carrierId)?.pos : null;
-      const focus = app.player(st.selected)?.pos ?? holder ?? (g.ball.kind === 'ground' ? g.ball.pos : null);
+      const ownFront = app.mobilePitchLayout ? { x: homeTeam === 'A' ? geo.losA - 2 : geo.losB + 2, y: Math.floor(H / 2) } : null;
+      const focus = app.player(st.selected)?.pos ?? holder ?? (g.ball.kind === 'ground' ? g.ball.pos : ownFront);
       if (focus && !crop) {
-        host.scrollLeft = (counterClockwise ? cy(focus.y) : pitchHeight - cy(focus.y)) * st.pitchZoom - host.clientWidth / 2;
-        host.scrollTop = (counterClockwise ? pitchWidth - cx(focus.x) : cx(focus.x)) * st.pitchZoom - host.clientHeight / 2;
+        const x = vertical ? (counterClockwise ? cy(focus.y) : pitchHeight - cy(focus.y)) : cx(focus.x);
+        const y = vertical ? (counterClockwise ? pitchWidth - cx(focus.x) : cx(focus.x)) : cy(focus.y);
+        host.scrollLeft = x * st.pitchZoom - host.clientWidth / 2;
+        host.scrollTop = y * st.pitchZoom - host.clientHeight / 2;
       }
     }
   }

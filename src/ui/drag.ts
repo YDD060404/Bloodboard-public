@@ -45,9 +45,10 @@ export function dragging(): string | null {
 /**
  * Arm a drag from a pointerdown. Nothing happens until the pointer moves a few
  * pixels; a press and release without movement stays an ordinary click.
+ * In the mobile layout, touch uses native scrolling and tap-to-place instead.
  */
 export function armDrag(app: App, ev: PointerEvent, playerId: string, label: string) {
-  if (ev.button !== 0) return;
+  if (ev.button !== 0 || app.usesTouchPan(ev.pointerType)) return;
   cancelDrag();
   cur = { app, playerId, label, pointerId: ev.pointerId, x0: ev.clientX, y0: ev.clientY, active: false, ghost: null };
   window.addEventListener('pointermove', onMove, true);
