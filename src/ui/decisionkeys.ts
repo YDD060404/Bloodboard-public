@@ -3,6 +3,7 @@ import { controlledElsewhere } from './computer';
 import { h } from './dom';
 import { E, type Coord, type DecisionRequest } from './engine-global';
 import { stayChoice } from './pitch';
+import { pitchViewPoint } from './pitch-view';
 interface Item { id: string; label: string; square?: Coord; face?: string }
 const selections = new WeakMap<App, { request: DecisionRequest; index: number }>();
 const optionSelector = '[data-opt], [data-keep-choice]';
@@ -66,7 +67,7 @@ export function handleDecisionKey(app: App, ev: KeyboardEvent): boolean {
   const current = c.items[index].square;
   if (current) {
     const svg = document.querySelector<SVGSVGElement>('.pitchhost svg');
-    const display = (p: Coord) => svg?.dataset.orientation !== 'vertical' ? p : svg.dataset.homeTeam === 'A' ? { x: p.y, y: -p.x } : { x: -p.y, y: p.x };
+    const display = (p: Coord) => pitchViewPoint(p, Number(svg?.dataset.viewRotation));
     const origin = display(current), dir = ev.key === 'ArrowLeft' ? [-1, 0] : ev.key === 'ArrowRight' ? [1, 0] : ev.key === 'ArrowUp' ? [0, -1] : [0, 1];
     let best = Infinity;
     c.items.forEach((item, i) => {

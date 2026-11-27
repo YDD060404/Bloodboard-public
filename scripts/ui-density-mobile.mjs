@@ -17,11 +17,12 @@ const sizes = [
   ['wide-short', 844, 330],
   ['wide', 844, 390],
   ['portrait', 390, 844],
+  ['small-portrait', 320, 568],
 ];
 mkdirSync(output, { recursive: true });
 
 async function openFixture(page) {
-  await page.goto(target);
+  await page.goto(target, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.bloodboard && window.BloodboardEngine);
   const build = await page.evaluate(() => {
     const engine = window.BloodboardEngine;
@@ -37,7 +38,7 @@ async function openFixture(page) {
   assert.ok(build.rulesHash, 'loaded engine must expose its rulesHash');
   assert.equal(build.leagueOk, true, `Sevens League match: ${JSON.stringify(build.leagueErrors)}`);
   console.log('Loaded rulesHash:', build.rulesHash, '; Sevens League match: OK');
-  await page.evaluate(() => {
+  await page.evaluate(natural => {
     const app = window.bloodboard;
     const engine = window.BloodboardEngine;
     const teamA = engine.buildTeam('tombKings', { format: 'sevens', play: 'exhibition', id: 'tombs', name: 'Tomb Kings' });
@@ -68,15 +69,17 @@ async function openFixture(page) {
     game.ball = { kind: 'none' };
     app.openBoard(game, { kind: 'match', matchKind: 'exhibition' }, { docName: 'Density test' });
     app.st.pauseDice = true;
-    app.st.pitchOrientation = 'horizontal';
-    app.st.pitchFit = false;
-    app.st.pitchZoom = 1;
+    if (!natural) {
+      app.st.pitchOrientation = 'horizontal';
+      app.st.pitchFit = false;
+      app.st.pitchZoom = 1;
+    }
     app.emit();
     app.runSimple({
       kind: 'playerAction', playerId: player.id, action: 'move',
       path: [{ to: { x: 7, y: 2 }, kind: 'step' }, { to: { x: 8, y: 2 }, kind: 'step' }],
     });
-  });
+  }, process.env.BB_DENSITY_VIEW === 'natural');
   await page.waitForTimeout(800);
   return build;
 }
@@ -104,6 +107,7 @@ async function measureLayout(page) {
     return {
       phase: game.phase, variant: game.variant, teams: [game.teams.A.name, game.teams.B.name],
       playback: window.bloodboard.playbackActive(), host: rect(host), pitch: rect(svg), intersection,
+      viewRotation: svg?.dataset.viewRotation, homeTeam: svg?.dataset.homeTeam,
       cell: 34 * scale, visibleCells: intersection ? { x: intersection.width / (34 * scale), y: intersection.height / (34 * scale) } : null,
       continue: rect(document.querySelector('#tray-continue')), tray: rect(document.querySelector('.trayhost')),
       tools: rect(document.querySelector('.pitchtools')), menu: rect(document.querySelector('#phone-menu-toggle')),
@@ -112,7 +116,7 @@ async function measureLayout(page) {
   });
 }
 
-async function checkNavigation(page, portrait) {
+async function checkNavigation(page) {
   const interactions = {};
   for (const pane of ['rail', 'log', 'pitch']) {
     try {
@@ -125,10 +129,10 @@ async function checkNavigation(page, portrait) {
     const menu = page.locator('#phone-menu-toggle');
     await menu.tap({ timeout: 1500 });
     interactions.menu = await menu.getAttribute('aria-expanded') === 'true';
-    if (portrait) await menu.tap();
+    if (!await page.locator('#pitch-fit').isVisible()) await menu.tap();
     await page.locator('#pitch-fit').tap({ timeout: 1500 });
     interactions.fit = await page.evaluate(() => window.bloodboard.st.pitchFit);
-    if (!portrait && await menu.getAttribute('aria-expanded') !== 'true') await menu.tap();
+    if (!await page.locator('#pitch-fit').isVisible()) await menu.tap();
     await page.locator('#pitch-fit').tap({ timeout: 1500 });
     if (await menu.getAttribute('aria-expanded') === 'true') await menu.tap();
   } catch { interactions.menu = false; interactions.fit = false; }
@@ -144,7 +148,7 @@ async function fullyVisible(page, selector) {
   });
 }
 
-async function checkLandscape(page, name, interactions) {
+async function checkCompactLayout(page, name, interactions) {
   assert.ok(await fullyVisible(page, '.traydice .die'), 'actual die fully visible');
   assert.ok(await fullyVisible(page, '#tray-continue'), 'Continue fully visible without scrolling');
   assert.equal(await page.locator('.traydice .die').getAttribute('title'), 'D6: 5');
@@ -207,8 +211,8 @@ try {
       }
       const data = await measureLayout(page);
       await page.screenshot({ path: join(output, `${label}-${name}.png`) });
-      const interactions = await checkNavigation(page, name === 'portrait');
-      if (checkLayout && name !== 'portrait') await checkLandscape(page, name, interactions);
+      const interactions = await checkNavigation(page);
+      if (checkLayout) await checkCompactLayout(page, name, interactions);
       if (!interactions.asserted) {
         try {
           await page.locator('#tray-continue').tap({ timeout: 2500 });
@@ -219,6 +223,10 @@ try {
         }
       }
       if (checkLayout) {
+        if (process.env.BB_DENSITY_VIEW === 'natural') {
+          assert.equal(data.homeTeam, 'A', 'local fixture follows its active coach');
+          assert.equal(Number(data.viewRotation), height > width ? -90 : 180, 'natural view puts the coach end at bottom or right');
+        }
         for (const key of ['rail', 'log', 'pitch', 'menu', 'fit', 'continue']) assert.equal(interactions[key], true, `${name} ${key}`);
         assert.equal(errors.length, 0, 'no page errors');
       }

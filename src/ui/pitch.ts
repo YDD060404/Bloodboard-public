@@ -3,18 +3,21 @@ import { applyAnimations, inAir } from './animate';
 import type { App, Draft } from './app';
 import { clear, h, s } from './dom';
 import { dragging } from './drag';
-import { computerCoaches } from './computer';
 import { E, type Coord, type DecisionRequest, type GameState, type Player } from './engine-global';
 import { playerArt, playerKitColors, playerKitDefinitions, playerUsesBakedFootball } from './player-art';
 import { arenaDefinitions, arenaSurface, ballIcon } from './pitch-art';
+import { pitchViewPoint } from './pitch-view';
 
-/** The local human keeps the same bottom half throughout an opponent's turn. */
+/** Anchor a seated coach's view to their own end throughout both teams' turns. */
 export function homeTeamForView(app: App): 'A' | 'B' {
-  if (app.lan?.active && app.lan.mySeat) return app.lan.mySeat;
-  if (app.st.ctx.kind === 'replay') return 'A';
-  const coaches = computerCoaches(app);
-  if (coaches.length === 1) return coaches[0].team === 'A' ? 'B' : 'A';
-  if (coaches.length === 2) return 'A';
+  if (app.lan?.active) return app.lan.mySeat ?? 'A';
+  if (app.st.ctx.kind === 'match' || app.st.ctx.kind === 'replay') {
+    // A temporary computer takeover still belongs to the original human seat.
+    const a = E.coachOf(app.game, 'A'), b = E.coachOf(app.game, 'B');
+    const aiA = !!a && !a.takeover, aiB = !!b && !b.takeover;
+    if (aiA !== aiB) return aiA ? 'B' : 'A';
+    if (aiA || app.st.ctx.kind === 'replay') return 'A';
+  }
   return app.game.pending?.request.team ?? app.st.setupDraft?.team ?? app.game.turn.active;
 }
 
@@ -270,13 +273,13 @@ export function squareFromPoint(svg: SVGSVGElement, clientX: number, clientY: nu
   const displayX = vx + (clientX - ox) / k;
   const displayY = vy + (clientY - oy) / k;
   if (displayX < vx || displayX >= vx + vw || displayY < vy || displayY >= vy + vh) return null;
-  // Invert the clockwise display transform. Shared by clicks, hover and drag/drop.
-  const vertical = svg.dataset.orientation === 'vertical';
-  const counterClockwise = svg.dataset.homeTeam === 'A';
-  const ux = vertical ? (counterClockwise ? Number(svg.dataset.pitchWidth) - displayY : displayY) : displayX;
-  const uy = vertical ? (counterClockwise ? displayX : Number(svg.dataset.pitchHeight) - displayX) : displayY;
-  const x = Math.floor((ux - MARGIN) / SQ);
-  const y = Math.floor((uy - MARGIN) / SQ);
+  const rotation = Number(svg.dataset.viewRotation);
+  const vertical = Math.abs(rotation) === 90;
+  const width = Number(svg.dataset.pitchWidth), height = Number(svg.dataset.pitchHeight);
+  const pitch = pitchViewPoint({ x: displayX, y: displayY }, -rotation,
+    vertical ? height : width, vertical ? width : height);
+  const x = Math.floor((pitch.x - MARGIN) / SQ);
+  const y = Math.floor((pitch.y - MARGIN) / SQ);
   const cols = Number(svg.dataset.pitchCols) || W, rows = Number(svg.dataset.pitchRows) || H;
   if (x < 0 || x >= cols || y < 0 || y >= rows) return null;
   return { x, y };
@@ -349,14 +352,22 @@ export function renderPitch(app: App, host: HTMLElement): void {
   const vertical = st.pitchOrientation === 'vertical';
   const pitchHeight = H * SQ + 2 * MARGIN;
   const pitchWidth = W * SQ + 2 * MARGIN;
-  const homeTeam = homeTeamForView(app), counterClockwise = homeTeam === 'A';
+  const homeTeam = homeTeamForView(app);
+  const mobileMatch = app.mobilePitchLayout && (st.ctx.kind === 'match' || st.ctx.kind === 'replay');
+  const rotation = vertical ? (homeTeam === 'A' ? -90 : 90) : (mobileMatch && homeTeam === 'A' ? 180 : 0);
+  const project = (x: number, y: number) => pitchViewPoint({ x, y }, rotation, pitchWidth, pitchHeight);
+  const squareBadge = (pos: Coord, background: SVGElement, text: SVGElement) => s('g', {
+    class: 'square-badge', transform: rotation ? `rotate(${-rotation} ${cx(pos.x)} ${cy(pos.y)})` : null,
+  }, background, text);
   const [vx, vy, vw, vh] = vb.split(' ').map(Number);
-  const displayVB = vertical ? (counterClockwise ? [vy, pitchWidth - vx - vw, vh, vw] : [pitchHeight - vy - vh, vx, vh, vw]).join(' ') : vb;
+  const corner1 = project(vx, vy), corner2 = project(vx + vw, vy + vh);
+  const displayVB = [Math.min(corner1.x, corner2.x), Math.min(corner1.y, corner2.y), vertical ? vh : vw, vertical ? vw : vh].join(' ');
   const arena = resolveArena(st.arena, g.teams.A.rosterId);
   const svg = s('svg', { viewBox: displayVB, 'data-arena': arena, 'data-orientation': st.pitchOrientation, 'data-pitch-height': pitchHeight, 'data-pitch-width': pitchWidth, 'data-home-team': homeTeam, 'data-pitch-cols': W, 'data-pitch-rows': H, class: `pitch ${crop ? 'cropped' : ''}${sevens ? ' sevens' : ''}${vertical ? ' vertical' : ''}`, role: 'img', 'aria-label': sevens ? 'Blood Bowl Sevens pitch (20 × 11)' : 'Blood Bowl pitch' });
   const scrollable = app.hasPitchZoom && !st.pitchFit;
+  svg.dataset.viewRotation = String(rotation);
   host.classList.toggle('pitch-scroll', scrollable);
-  const viewKey = `${st.matchId ?? st.ctx.kind}:${st.pitchOrientation}:${homeTeam}:${displayVB}`;
+  const viewKey = `${st.matchId ?? st.ctx.kind}:${rotation}:${homeTeam}:${displayVB}`;
   host.dataset.viewKey = viewKey;
   host.dataset.viewZoom = scrollable ? String(st.pitchZoom) : '';
   if (scrollable) {
@@ -399,17 +410,29 @@ export function renderPitch(app: App, host: HTMLElement): void {
   lines.appendChild(s('line', { x1: MARGIN + (W - 1) * SQ, y1: MARGIN, x2: MARGIN + (W - 1) * SQ, y2: MARGIN + H * SQ, class: 'goal' }));
   if (!crop) svg.appendChild(lines);
 
-  // coordinates
+  // Draw labels in screen coordinates so the same square keeps its name from every seat.
   const lab = s('g', { class: 'coords' });
+  const x0 = crop?.x0 ?? 0, y0 = crop?.y0 ?? 0;
+  const cols = crop?.w ?? W, rows = crop?.h ?? H;
+  const gridCorner = project(MARGIN + x0 * SQ, MARGIN + y0 * SQ);
+  const gridEnd = project(MARGIN + (x0 + cols) * SQ, MARGIN + (y0 + rows) * SQ);
+  const left = Math.min(gridCorner.x, gridEnd.x), topEdge = Math.min(gridCorner.y, gridEnd.y);
+  const axisLabel = (pos: Coord, onTop: boolean, value: string) => s('text', {
+    x: onTop ? pos.x : left - 7, y: onTop ? topEdge - 7 : pos.y + 4,
+    'text-anchor': onTop ? 'middle' : 'end', class: crop ? 'wblabel' : null,
+  }, value);
+  for (let i = 0; i < cols; i++) lab.appendChild(axisLabel(project(cx(x0 + i), cy(y0)), !vertical, String.fromCharCode(65 + i)));
+  for (let j = 0; j < rows; j++) lab.appendChild(axisLabel(project(cx(x0), cy(y0 + j)), vertical, String(j + 1)));
   if (crop) {
-    for (let i = 0; i < crop.w; i++) lab.appendChild(s('text', { x: cx(crop.x0 + i), y: MARGIN + crop.y0 * SQ - 7, 'text-anchor': 'middle', class: 'wblabel' }, String.fromCharCode(65 + i)));
-    for (let j = 0; j < crop.h; j++) lab.appendChild(s('text', { x: MARGIN + crop.x0 * SQ - 7, y: cy(crop.y0 + j) + 4, 'text-anchor': 'end', class: 'wblabel' }, String(j + 1)));
-    svg.appendChild(s('rect', { x: MARGIN + crop.x0 * SQ, y: MARGIN + crop.y0 * SQ, width: crop.w * SQ, height: crop.h * SQ, class: 'cropframe' }));
+    svg.appendChild(s('rect', { x: MARGIN + x0 * SQ, y: MARGIN + y0 * SQ, width: cols * SQ, height: rows * SQ, class: 'cropframe' }));
+  } else if (vertical) {
+    lab.appendChild(s('text', { x: pitchHeight / 2, y: 10, 'text-anchor': 'middle', class: 'ezlabel' }, `${g.teams[homeTeam === 'A' ? 'B' : 'A'].name} EZ`));
+    lab.appendChild(s('text', { x: pitchHeight / 2, y: pitchWidth - 5, 'text-anchor': 'middle', class: 'ezlabel' }, `${g.teams[homeTeam].name} EZ`));
+  } else {
+    const leftTeam = rotation === 180 ? 'B' : 'A';
+    lab.appendChild(s('text', { x: MARGIN, y: pitchHeight - 7, 'text-anchor': 'start', class: 'ezlabel' }, `${g.teams[leftTeam].name} EZ`));
+    lab.appendChild(s('text', { x: pitchWidth - MARGIN, y: pitchHeight - 7, 'text-anchor': 'end', class: 'ezlabel' }, `${g.teams[leftTeam === 'A' ? 'B' : 'A'].name} EZ`));
   }
-  if (!crop) for (let x = 0; x < W; x++) lab.appendChild(s('text', { x: cx(x), y: MARGIN - 7, 'text-anchor': 'middle' }, String.fromCharCode(65 + x)));
-  if (!crop) for (let y = 0; y < H; y++) lab.appendChild(s('text', { x: MARGIN - 6, y: cy(y) + 4, 'text-anchor': 'end' }, String(y + 1)));
-  if (!crop) lab.appendChild(s('text', { x: MARGIN, y: MARGIN + H * SQ + 15, 'text-anchor': 'start', class: 'ezlabel' }, `${g.teams.A.name} EZ`));
-  if (!crop) lab.appendChild(s('text', { x: MARGIN + W * SQ, y: MARGIN + H * SQ + 15, 'text-anchor': 'end', class: 'ezlabel' }, `${g.teams.B.name} EZ`));
   svg.appendChild(lab);
 
   const pend = app.playbackActive() ? undefined : real.pending?.request;
@@ -431,8 +454,9 @@ export function renderPitch(app: App, host: HTMLElement): void {
       const w = Math.max(22, tag.length * 5.6 + 6);
       const gx = MARGIN + j.to.x * SQ + SQ / 2 - w / 2;
       const gy = MARGIN + j.to.y * SQ + SQ - 13;
-      under.appendChild(s('rect', { x: gx, y: gy, width: w, height: 12, rx: 3, class: 'rolltag', fill: probColor(pAll) }));
-      under.appendChild(s('text', { x: gx + w / 2, y: gy + 9, class: 'rolltagtxt', 'text-anchor': 'middle' }, tag));
+      under.appendChild(squareBadge(j.to,
+        s('rect', { x: gx, y: gy, width: w, height: 12, rx: 3, class: 'rolltag', fill: probColor(pAll) }),
+        s('text', { x: gx + w / 2, y: gy + 9, class: 'rolltagtxt', 'text-anchor': 'middle' }, tag)));
     }
   }
   const marks = extraMarks(app);
@@ -528,8 +552,9 @@ export function renderPitch(app: App, host: HTMLElement): void {
         const isStart = stp.to.x === mover.pos!.x && stp.to.y === mover.pos!.y;
         const txt = [...(isStart ? [0] : []), ...(nums.get(k) ?? [])].join('·');
         const r = txt.length > 2 ? 4 + txt.length * 2.4 : 6;
-        top.appendChild(s('rect', { x: cx(stp.to.x) - r, y: cy(stp.to.y) - 6, width: 2 * r, height: 12, rx: 6, class: `pathdot ${stp.kind !== 'step' ? 'jumpdot' : ''}` }));
-        top.appendChild(s('text', { x: cx(stp.to.x), y: cy(stp.to.y) + 3.5, class: 'pathnum', 'text-anchor': 'middle' }, txt));
+        top.appendChild(squareBadge(stp.to,
+          s('rect', { x: cx(stp.to.x) - r, y: cy(stp.to.y) - 6, width: 2 * r, height: 12, rx: 6, class: `pathdot ${stp.kind !== 'step' ? 'jumpdot' : ''}` }),
+          s('text', { x: cx(stp.to.x), y: cy(stp.to.y) + 3.5, class: 'pathnum', 'text-anchor': 'middle' }, txt)));
       });
       // roll markers from the plan trace
       const plan = st.plan;
@@ -552,8 +577,9 @@ export function renderPitch(app: App, host: HTMLElement): void {
           const w = Math.max(20, txt.length * 5.6 + 6);
           const gx = MARGIN + x * SQ + SQ / 2 - w / 2;
           const gy = MARGIN + y * SQ + 1;
-          top.appendChild(s('rect', { x: gx, y: gy, width: w, height: 12, rx: 3, class: 'rolltag', fill: probColor(worst) }));
-          top.appendChild(s('text', { x: gx + w / 2, y: gy + 9, class: 'rolltagtxt', 'text-anchor': 'middle' }, txt));
+          top.appendChild(squareBadge({ x, y },
+            s('rect', { x: gx, y: gy, width: w, height: 12, rx: 3, class: 'rolltag', fill: probColor(worst) }),
+            s('text', { x: gx + w / 2, y: gy + 9, class: 'rolltagtxt', 'text-anchor': 'middle' }, txt)));
         }
       }
     }
@@ -562,7 +588,7 @@ export function renderPitch(app: App, host: HTMLElement): void {
   // players
   for (const p of g.players) {
     if (p.location !== 'pitch' || !p.pos) continue;
-    top.appendChild(playerGlyph(app, p, g, awayKit, counterClockwise));
+    top.appendChild(playerGlyph(app, p, g, awayKit, rotation));
   }
   if (airBall) top.appendChild(airBall);
 
@@ -590,8 +616,9 @@ export function renderPitch(app: App, host: HTMLElement): void {
       if (t?.pos) {
         const bx = cx(t.pos.x) + 9;
         const by = cy(t.pos.y) - 21;
-        top.appendChild(s('rect', { x: bx - 2, y: by, width: 24, height: 13, rx: 3, class: plan.block.chooser === 'attacker' ? 'dicebadge good' : 'dicebadge bad' }));
-        top.appendChild(s('text', { x: bx + 10, y: by + 10, 'text-anchor': 'middle', class: 'dicebadgetxt' }, `${plan.block.dice}${plan.block.chooser === 'attacker' ? 'D' : 'D!'}`));
+        top.appendChild(squareBadge(t.pos,
+          s('rect', { x: bx - 2, y: by, width: 24, height: 13, rx: 3, class: plan.block.chooser === 'attacker' ? 'dicebadge good' : 'dicebadge bad' }),
+          s('text', { x: bx + 10, y: by + 10, 'text-anchor': 'middle', class: 'dicebadgetxt' }, `${plan.block.dice}${plan.block.chooser === 'attacker' ? 'D' : 'D!'}`)));
       }
     }
     if (d.throwTarget) top.appendChild(s('rect', { x: MARGIN + d.throwTarget.x * SQ + 2, y: MARGIN + d.throwTarget.y * SQ + 2, width: SQ - 4, height: SQ - 4, class: 'passtarget' }));
@@ -631,31 +658,23 @@ export function renderPitch(app: App, host: HTMLElement): void {
   // interaction layer
   const hit = s('rect', { x: MARGIN, y: MARGIN, width: W * SQ, height: H * SQ, fill: 'transparent', class: 'hit' });
   svg.appendChild(hit);
-  if (vertical) {
+  if (rotation !== 0) {
     // Rotate a single board layer: paths, players, targeting and animations share it.
     // Coordinate labels stay outside that layer so they can be laid out upright.
-    const board = s('g', { class: 'pitch-board', transform: counterClockwise ? 'translate(0,' + pitchWidth + ') rotate(-90)' : 'translate(' + pitchHeight + ',0) rotate(90)' });
+    const origin = project(0, 0);
+    const board = s('g', { class: 'pitch-board', transform: `translate(${origin.x} ${origin.y}) rotate(${rotation})` });
     for (const child of [...svg.children]) if (child !== defs && child !== lab) board.appendChild(child);
     svg.appendChild(board);
-    clear(lab);
-    const x0 = crop?.x0 ?? 0, y0 = crop?.y0 ?? 0;
-    const width = crop?.w ?? W, height = crop?.h ?? H;
-    for (let i = 0; i < width; i++) lab.appendChild(s('text', { x: counterClockwise ? MARGIN + y0 * SQ - 7 : pitchHeight - (MARGIN + (y0 + height) * SQ) - 7, y: (counterClockwise ? pitchWidth - cx(x0 + i) : cx(x0 + i)) + 4, 'text-anchor': 'end' }, String.fromCharCode(65 + i)));
-    for (let j = 0; j < height; j++) lab.appendChild(s('text', { x: counterClockwise ? cy(y0 + j) : pitchHeight - cy(y0 + j), y: counterClockwise ? pitchWidth - (MARGIN + (x0 + width) * SQ) - 7 : MARGIN + x0 * SQ - 7, 'text-anchor': 'middle' }, String(j + 1)));
-    if (!crop) {
-      lab.appendChild(s('text', { x: pitchHeight / 2, y: 10, 'text-anchor': 'middle', class: 'ezlabel' }, `${g.teams[homeTeam === 'A' ? 'B' : 'A'].name} EZ`));
-      lab.appendChild(s('text', { x: pitchHeight / 2, y: W * SQ + 2 * MARGIN - 5, 'text-anchor': 'middle', class: 'ezlabel' }, `${g.teams[homeTeam].name} EZ`));
-    }
     // Counter-rotate the glyph contents, leaving the animated player transform intact.
     for (const player of board.querySelectorAll('g.player')) {
-      const upright = s('g', { class: 'upright-player', transform: counterClockwise ? 'rotate(90)' : 'rotate(-90)' });
+      const upright = s('g', { class: 'upright-player', transform: `rotate(${-rotation})` });
       for (const child of [...player.childNodes]) upright.appendChild(child);
       player.appendChild(upright);
     }
     for (const text of board.querySelectorAll('text')) {
-      if (text.closest('.upright-player')) continue;
+      if (text.closest('.upright-player, .square-badge')) continue;
       const x = text.getAttribute('x') ?? '0', y = text.getAttribute('y') ?? '0';
-      text.setAttribute('transform', 'rotate(' + (counterClockwise ? 90 : -90) + ' ' + x + ' ' + y + ')');
+      text.setAttribute('transform', `rotate(${-rotation} ${x} ${y})`);
     }
   }
   host.appendChild(svg);
@@ -671,8 +690,7 @@ export function renderPitch(app: App, host: HTMLElement): void {
       const ownFront = app.mobilePitchLayout ? { x: homeTeam === 'A' ? geo.losA - 2 : geo.losB + 2, y: Math.floor(H / 2) } : null;
       const focus = app.player(st.selected)?.pos ?? holder ?? (g.ball.kind === 'ground' ? g.ball.pos : ownFront);
       if (focus && !crop) {
-        const x = vertical ? (counterClockwise ? cy(focus.y) : pitchHeight - cy(focus.y)) : cx(focus.x);
-        const y = vertical ? (counterClockwise ? pitchWidth - cx(focus.x) : cx(focus.x)) : cy(focus.y);
+        const { x, y } = project(cx(focus.x), cy(focus.y));
         host.scrollLeft = x * st.pitchZoom - host.clientWidth / 2;
         host.scrollTop = y * st.pitchZoom - host.clientHeight / 2;
       }
@@ -681,7 +699,7 @@ export function renderPitch(app: App, host: HTMLElement): void {
   applyAnimations(app, svg as unknown as SVGSVGElement, { sq: SQ, margin: MARGIN });
 }
 
-function playerGlyph(app: App, p: Player, g: GameState, awayKit: string | null, counterClockwise: boolean): SVGGElement {
+function playerGlyph(app: App, p: Player, g: GameState, awayKit: string | null, rotation: number): SVGGElement {
   const st = app.st;
   const x = cx((p.pos as Coord).x);
   const y = cy((p.pos as Coord).y);
@@ -703,7 +721,7 @@ function playerGlyph(app: App, p: Player, g: GameState, awayKit: string | null, 
   }
   if (art) {
     grp.appendChild(s('ellipse', { cx: 0, cy: down ? 3 : 9, rx: down ? 13 : 11, ry: down ? 5 : 3.5, class: 'player-shadow', 'aria-hidden': true }));
-    grp.appendChild(playerArt(p, g, app, counterClockwise));
+    grp.appendChild(playerArt(p, g, app, rotation));
     const numberWidth = p.number >= 10 ? 13 : 9.5;
     const alternate = p.team === 'B' ? awayKit : null;
     grp.appendChild(s('rect', { x: -16, y: 8, width: numberWidth, height: 8, rx: 1.5, fill: alternate ?? team.color, stroke: alternate ? '#171c23' : team.accent, class: 'jersey-number' }));

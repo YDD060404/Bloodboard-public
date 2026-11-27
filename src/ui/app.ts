@@ -407,6 +407,17 @@ export class App {
     return this.mobilePitchMedia.matches;
   }
 
+  get pitchOrientationLocked(): boolean {
+    return this.preferredPitchOrientation !== undefined;
+  }
+
+  followScreenPitchOrientation() {
+    this.preferredPitchOrientation = undefined;
+    this.st.pitchOrientation = this.defaultPitchOrientation();
+    this.savePrefs();
+    this.emit();
+  }
+
   get hasPitchZoom(): boolean {
     return this.st.pitchOrientation === 'vertical' || this.mobilePitchLayout;
   }

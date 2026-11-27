@@ -139,7 +139,7 @@ export function boot(root: HTMLElement): App {
     if (pane === 'log' && !app.st.logOpen) app.set({ logOpen: true });
   }
 
-  const shortField = matchMedia('(pointer: coarse) and (orientation: landscape) and (max-width: 960px), (orientation: landscape) and (max-width: 700px)');
+  const compactBoard = matchMedia('(max-width: 700px), (pointer: coarse) and (max-width: 960px)');
   const viewTools = $('.pitchtools'), fieldLegend = $('.legend');
   const toolsHome = document.createComment('pitch tools'), legendHome = document.createComment('pitch legend');
   viewTools.before(toolsHome);
@@ -156,7 +156,7 @@ export function boot(root: HTMLElement): App {
     button.textContent = open ? '×' : '•••';
   }
   let trayContext: App['st']['ctx'] = app.st.ctx;
-  shortField.addEventListener('change', () => { trayDetailsOpen = false; phoneMenu(false); render(); });
+  compactBoard.addEventListener('change', () => { trayDetailsOpen = false; phoneMenu(false); render(); });
 
   let phoneMenuOpen = false;
   function phoneMenu(open: boolean) {
@@ -281,13 +281,15 @@ export function boot(root: HTMLElement): App {
     menu.appendChild(h('button', { class: `btn small ${st.showTZ ? 'on' : ''}`, title: 'Toggle Tackle Zone shading (T)', onclick: () => app.set({ showTZ: !st.showTZ }) }, 'Tackle zones'));
     menu.appendChild(h('button', { class: `btn small ${st.showReach ? 'on' : ''}`, title: 'Toggle the movement area of the selected player (R)', onclick: () => { app.st.showReach = !st.showReach; app.savePrefs(); app.emit(); } }, 'Move area'));
     menu.appendChild(h('button', { class: `btn small ${st.pitchOrientation === 'vertical' ? 'on' : ''}`, id: 'pitch-orientation-toggle', 'aria-pressed': st.pitchOrientation === 'vertical' ? 'true' : 'false', title: 'Switch between horizontal and vertical pitch views', onclick: () => app.setPitchOrientation(st.pitchOrientation === 'vertical' ? 'horizontal' : 'vertical') }, st.pitchOrientation === 'vertical' ? 'Horizontal pitch' : 'Vertical pitch'));
+    if (compactBoard.matches && app.pitchOrientationLocked)
+      menu.appendChild(h('button', { class: 'btn small', id: 'pitch-orientation-auto', onclick: () => app.followScreenPitchOrientation() }, 'Follow screen rotation'));
     menu.appendChild(h('button', { class: 'btn small ghost', onclick: () => app.set({ modal: { kind: 'help' } }) }, 'Help'));
     const ground = h('select', { id: 'arena-select', 'aria-label': 'Pitch theme', title: 'Pitch theme',
       onchange: (event: Event) => { st.arena = arenaChoice((event.target as HTMLSelectElement).value); app.savePrefs(); app.emit(); } },
       Object.entries(arenaNames).map(([value, title]) => h('option', { value, selected: value === st.arena }, title)));
     menu.appendChild(h('label', { class: 'arena-control' }, uiIcon('stadium'), ground));
     t.appendChild(menu);
-    if (shortField.matches) t.appendChild(h('div', { class: 'field-view-options' }, viewTools, fieldLegend));
+    if (compactBoard.matches) t.appendChild(h('div', { class: 'field-view-options' }, viewTools, fieldLegend));
   }
 
   function goSetup() {
@@ -432,17 +434,25 @@ export function boot(root: HTMLElement): App {
       sw.appendChild(renderScoreboard(app));
       if (focusedScoreControl) document.getElementById(focusedScoreControl)?.focus({ preventScroll: true });
       const tray = $('.trayhost');
-      const focusedTrayOptions = document.activeElement?.id === 'tray-options';
+      const focusedTrayControl = tray.contains(document.activeElement) ? document.activeElement?.id : '';
       clear(tray);
-      if (app.st.view === 'play' && app.st.ctx.kind !== 'replay' && !(currentExercise(app) && !app.st.lesson.playing)) {
+      tray.classList.remove('all-tray-controls');
+      const replay = app.st.replay;
+      if (compactBoard.matches && app.st.ctx.kind === 'replay' && replay?.mode === 'full') {
+        tray.appendChild(h('div', { class: 'phone-replay-controls' },
+          h('button', { type: 'button', class: 'btn', id: 'replay-pitch-back', 'aria-label': 'Step back (←)', disabled: replay.index === 0, onclick: () => replayStep(app, -1) }, '◀'),
+          h('button', { type: 'button', class: 'btn', id: 'replay-pitch-play', 'aria-label': replay.playing ? 'Pause' : 'Play', onclick: () => toggleReplay(app) }, replay.playing ? '⏸ Pause' : '▶ Play'),
+          h('button', { type: 'button', class: 'btn', id: 'replay-pitch-forward', 'aria-label': 'Step forward (→)', disabled: replay.index === replay.count, onclick: () => replayStep(app, 1) }, '▶▏'),
+          h('span', { class: 'muted phone-replay-step' }, `Step ${replay.index} of ${replay.count}`)));
+      } else if (app.st.view === 'play' && app.st.ctx.kind !== 'replay' && !(currentExercise(app) && !app.st.lesson.playing)) {
         tray.appendChild(renderTray(app));
-        if (shortField.matches) {
+        if (compactBoard.matches) {
           tray.appendChild(h('button', { type: 'button', id: 'tray-options', class: 'btn tray-options', 'aria-controls': 'match-tray',
             title: 'Action details', onclick: () => setTrayDetails(!trayDetailsOpen) }));
           setTrayDetails(trayDetailsOpen);
-          if (focusedTrayOptions) tray.querySelector<HTMLButtonElement>('#tray-options')?.focus({ preventScroll: true });
-        } else tray.classList.remove('all-tray-controls');
+        }
       }
+      if (focusedTrayControl) document.getElementById(focusedTrayControl)?.focus({ preventScroll: true });
       pitchTools();
       renderPitch(app, $('.pitchhost'));
       legend();

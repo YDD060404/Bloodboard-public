@@ -3,6 +3,7 @@ import type { App } from './app';
 import { E, type Coord, type GameState, type Player } from './engine-global';
 import catalog from './art/catalog.json';
 import { starAtlas, starFrame, starPresentation } from './star-art';
+import { pitchViewPoint } from './pitch-view';
 
 interface SpritePresentation {
   scale: number;
@@ -209,7 +210,7 @@ function pitchDirection(app: App, game: GameState, player: Player): Coord {
   return toward(active ? positionOf(activation.blitzTarget) : undefined);
 }
 
-export function playerArt(player: Player, game: GameState, app: App, counterClockwise: boolean): SVGGElement {
+export function playerArt(player: Player, game: GameState, app: App, rotation: number): SVGGElement {
   const sprite = playerSpriteKey(player, game.teams[player.team].rosterId);
   const star = sprite?.startsWith('star/') ? starFrame(player.star) : undefined;
   const profile: SpritePresentation | undefined = star ? starPresentation(player.star) : sprite ? presentations[sprite] : undefined;
@@ -226,8 +227,7 @@ export function playerArt(player: Player, game: GameState, app: App, counterCloc
   const box = frame || FRAMES[kind as keyof typeof FRAMES];
   const viewport = { x: -width / 2, y, width, height, viewBox: box.join(' '), preserveAspectRatio: 'xMidYMid meet', overflow: 'hidden' };
   const world = profile && !down ? pitchDirection(app, game, player) : null;
-  const facing = world && app.st.pitchOrientation === 'vertical'
-    ? (counterClockwise ? { x: world.y, y: -world.x } : { x: -world.y, y: world.x }) : world;
+  const facing = world && pitchViewPoint(world, rotation);
   const scale = profile ? (down ? Math.min(1, profile.scale) : profile.scale) : 1;
   const flip = facing?.x && profile && facing.x !== profile.facing ? -1 : 1;
   const artTransform = profile ? `translate(0 ${(profile.anchorY ?? 10) * (1 - scale)}) scale(${flip * scale} ${scale})` : null;

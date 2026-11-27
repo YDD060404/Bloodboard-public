@@ -118,7 +118,7 @@ export function renderScoreboard(app: App): HTMLElement {
   const compactSide = (t: TeamId) => {
     const tm = g.teams[t];
     const active = playing === t;
-    return h('span', { class: `score-strip-team ${active ? 'active' : ''}`, style: teamStyle(t) },
+    return h('span', { class: `score-strip-team ${active ? 'active' : ''}`, 'data-team': t, style: teamStyle(t) },
       h('span', { class: 'sb-swatch', 'aria-hidden': 'true' }),
       h('span', { class: 'score-strip-name', title: tm.name, 'data-bb-no-translate': true }, tm.name),
       active ? h('span', { class: 'score-strip-arrow', 'aria-hidden': 'true' }, '▸') : null,

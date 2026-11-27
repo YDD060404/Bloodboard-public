@@ -3276,7 +3276,7 @@ button[data-action="special"] { --action-position: 0.0% 100%; }
   position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap;
 }
 
-@media (pointer: coarse) and (orientation: landscape) and (max-width: 960px), (orientation: landscape) and (max-width: 700px) {
+@media (max-width: 700px), (pointer: coarse) and (max-width: 960px) {
   .score-display .score-strip {
     width: 100%; min-width: 0; min-height: 40px; padding: 2px 5px;
     display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto 11px;
@@ -3319,30 +3319,17 @@ button[data-action="special"] { --action-position: 0.0% 100%; }
 }
 
 .pane-abbr { display: none; }
-@media (pointer: coarse) and (orientation: landscape) and (max-width: 960px), (orientation: landscape) and (max-width: 700px) {
+@media (max-width: 700px), (pointer: coarse) and (max-width: 960px) {
   .layout.on-board { position: relative; grid-template-rows: minmax(0, 1fr); }
-  .on-board .boardscreen, .on-board .boardscreen.log-collapsed {
-    grid-row: 1; grid-column: 1;
-    grid-template: 'score tabs' 40px 'play play' minmax(0, 1fr) / minmax(0, 1fr) auto;
-  }
+  .on-board .boardscreen { grid-row: 1; grid-column: 1; }
   .on-board > .topbar {
     position: absolute; top: env(safe-area-inset-top); right: env(safe-area-inset-right);
     width: 47px; min-height: 40px; padding: 0 2px; justify-content: flex-end;
   }
   .on-board > .topbar:not(.phone-menu-open) > :is(.brand, #broadboard-language-toggle) { display: none; }
-  .on-board > .topbar.phone-menu-open { left: env(safe-area-inset-left); width: auto; padding: 0 6px; }
+  .on-board > .topbar.phone-menu-open { left: env(safe-area-inset-left); width: auto; padding: 0 6px; z-index: 17; }
+  .on-board > .topbar.phone-menu-open ~ .phone-menu-scrim { z-index: 16; }
   .on-board .topbar .phone-menu-toggle { width: 44px; min-height: 38px; padding: 0; }
-  .on-board .phone-panes {
-    display: flex; align-items: stretch; margin-inline-end: 47px;
-    border: 0; border-bottom: 1px solid var(--line); gap: 0; background: var(--panel);
-  }
-  .on-board .phone-panes button {
-    min-width: 40px; min-height: 38px; font-size: 12px; font-weight: 600;
-    padding: 0 5px; border: 0; border-bottom: 2px solid transparent;
-  }
-  .on-board .phone-panes button[aria-pressed=true] { border-bottom-color: var(--accent); }
-  .on-board .phone-panes .ui-icon, .on-board [data-pane=log] .pane-label { display: none; }
-  .on-board .pane-abbr { display: inline; }
   .field-view-options { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 5px; }
   .field-view-options .legend { max-height: none; text-align: left; }
   .field-view-options .legend-toggle { min-height: 38px; }
@@ -3357,6 +3344,12 @@ button[data-action="special"] { --action-position: 0.0% 100%; }
     background: var(--panel); border-top: 1px solid var(--line);
   }
   .on-board .trayhost .tray-options { min-height: 40px; padding: 2px; position: sticky; top: 0; font-weight: 750; }
+  .phone-replay-controls {
+    grid-column: 1 / -1; min-width: 0; display: flex; flex-wrap: wrap;
+    align-items: center; gap: 4px; padding: 1px 3px;
+  }
+  .phone-replay-controls button { min-width: 44px; }
+  .phone-replay-step { margin-inline-start: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
   .on-board .pitchwrap .trayhost.all-tray-controls {
     position: absolute; z-index: 5; bottom: 0; inset-inline: 0; max-height: 80%; grid-area: auto;
     background: var(--panel2); box-shadow: 0 -5px 18px #16131680;
@@ -3379,4 +3372,47 @@ button[data-action="special"] { --action-position: 0.0% 100%; }
   .trayhost:not(.all-tray-controls) .planbar .planodds > :not(:first-child) { display: none; }
   .trayhost:not(.all-tray-controls) .planbar .trayctl { flex: 0 1 auto; }
   .on-board .toasthost { bottom: calc(48px + env(safe-area-inset-bottom)); }
+}
+@media (pointer: coarse) and (orientation: landscape) and (max-width: 960px), (orientation: landscape) and (max-width: 700px) {
+  .on-board .boardscreen, .on-board .boardscreen.log-collapsed {
+    grid-template: 'score tabs' 40px 'play play' minmax(0, 1fr) / minmax(0, 1fr) auto;
+  }
+  .on-board .phone-panes {
+    display: flex; align-items: stretch; margin-inline-end: 47px;
+    border: 0; border-bottom: 1px solid var(--line); gap: 0; background: var(--panel);
+  }
+  .on-board .phone-panes button {
+    min-width: 40px; min-height: 38px; font-size: 12px; font-weight: 600;
+    padding: 0 5px; border: 0; border-bottom: 2px solid transparent;
+  }
+  .on-board .phone-panes button[aria-pressed=true] { border-bottom-color: var(--accent); }
+  .on-board .phone-panes .ui-icon, .on-board [data-pane=log] .pane-label { display: none; }
+  .on-board .pane-abbr { display: inline; }
+}
+@media (orientation: portrait) and (max-width: 700px), (pointer: coarse) and (orientation: portrait) and (max-width: 960px) {
+  .on-board > .topbar { width: 58px; min-height: 52px; padding: 0 3px; }
+  .on-board > .topbar > .brand { display: none; }
+  .on-board > .topbar .phone-menu-toggle { width: 52px; min-height: 46px; }
+  .on-board .score-strip {
+    width: calc(100% - 58px); min-height: 52px;
+    grid-template: 'home score away chevron' auto 'phase phase phase chevron' auto / minmax(0, 1fr) auto minmax(0, 1fr) 11px;
+    gap: 0 6px; padding: 3px 6px;
+  }
+  .on-board .score-strip-team[data-team=A] { grid-area: home; }
+  .on-board .score-strip-team[data-team=B] { grid-area: away; }
+  .on-board .score-strip-score { grid-area: score; }
+  .on-board .score-strip-phase { grid-area: phase; max-width: none; padding-inline-start: 2px; }
+  .on-board .score-strip-chevron { grid-area: chevron; }
+  .on-board .score-display #score-details {
+    width: 100%; max-height: min(58vh, 420px); max-height: min(58dvh, 420px);
+    grid-template-areas: 'home score away' 'phase phase phase' 'weather weather weather';
+  }
+  .on-board .score-display #score-details .sb-weather { justify-content: space-between; }
+  .on-board .pitchwrap .trayhost:not(:empty) { grid-template-columns: minmax(0, 1fr) 44px; max-height: min(38dvh, 238px); }
+  .on-board .pitchwrap .trayhost.all-tray-controls { max-height: 80%; }
+  .on-board .trayhost .btn { min-height: 44px; }
+}
+@media (orientation: portrait) and (max-width: 360px) {
+  .on-board .score-strip { gap: 0 5px; padding-inline: 4px; }
+  .on-board .score-strip-team { font-size: 11px; gap: 3px; }
 }
