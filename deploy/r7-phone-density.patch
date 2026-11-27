@@ -1,8 +1,51 @@
 diff --git a/src/ui/app.ts b/src/ui/app.ts
-index cbb8f07..cbe9eb8 100644
+index cbb8f07..3add31d 100644
 --- a/src/ui/app.ts
 +++ b/src/ui/app.ts
-@@ -401,6 +401,17 @@ export class App {
+@@ -99,6 +99,16 @@ export interface Playback {
+   animFrom?: number;
+ }
+
++/** Display/edit state alongside the regular position file in a browser checkpoint. */
++export type MatchResumeState = Pick<AppState, 'selected' | 'draft' | 'draftHistory' | 'stage' | 'followUp' | 'pauseDice' |
++  'setupDraft' | 'kickDraft' | 'wizardDraft' | 'playback' | 'lastExecutedLogId' | 'dirty'> & {
++  paused: boolean;
++  background: boolean;
++  actionBy: Playback['by'];
++  undo: AppState['history'][number] | null;
++};
++type BoardResume = { state: MatchResumeState; coachContext?: NonNullable<SaveFile['meta']>['coachContext'] };
++
+ /** A player set-up being arranged before it is confirmed (match set-up, Solid Defence, Quick Snap, Swarming). */
+ export interface SetupDraft {
+   kind: 'setup' | 'solidDefence' | 'quickSnap' | 'swarming' | 'dwarfenWisdom';
+@@ -189,6 +199,7 @@ export interface ComputerUI {
+   progress?: ThinkingProgress | null;
+   /** Stopped by the human (Pause); resumes with Resume. */
+   paused: boolean;
++  background: boolean;
+   /** No pauses between the computer's actions and dice. */
+   fast: boolean;
+   /** V5.5: how fast the computer acts and rolls (also for watched computer v computer matches). */
+@@ -316,6 +327,8 @@ export class App {
+   training: import('./trainingui').TrainingSession | null = null;
+   /** V7-05/12: the network match this client takes part in (null = a local game). */
+   lan: import('./lanclient').LanSession | null = null;
++  /** A local checkpoint or its delegated CPU work is being recovered. */
++  localComputerSuspended = false;
+   private listeners: Listener[] = [];
+   private planSeq = 0;
+   private playSeq = 0;
+@@ -378,7 +391,7 @@ export class App {
+       kickDraft: null,
+       wizardDraft: null,
+       lesson: freshLesson(),
+-      computer: { thinking: false, paused: false, fast: prefs.computerFast ?? false, speed: prefs.computerSpeed ?? (prefs.computerFast ? 'fast' : 'normal'), explain: prefs.computerExplain ?? true, records: [], advisor: null, advisorAi: prefs.advisorAi, changes: {} },
++      computer: { thinking: false, paused: false, background: false, fast: prefs.computerFast ?? false, speed: prefs.computerSpeed ?? (prefs.computerFast ? 'fast' : 'normal'), explain: prefs.computerExplain ?? true, records: [], advisor: null, advisorAi: prefs.advisorAi, changes: {} },
+       teamKind: 'league',
+       teamFormat: 'standard',
+       teamEdit: null,
+@@ -401,6 +414,17 @@ export class App {
      return this.mobilePitchMedia.matches;
    }
 
@@ -20,6 +63,192 @@ index cbb8f07..cbe9eb8 100644
    get hasPitchZoom(): boolean {
      return this.st.pitchOrientation === 'vertical' || this.mobilePitchLayout;
    }
+@@ -484,7 +508,7 @@ export class App {
+   // -------------------------------------------------------------------------
+
+   /** Open the board with a new game and context (clears plan, history and playback). */
+-  openBoard(game: GameState, ctx: BoardCtx, opts: { docName?: string | null; saveFile?: string | null; matchId?: string | null; initial?: GameState | null } = {}) {
++  openBoard(game: GameState, ctx: BoardCtx, opts: { docName?: string | null; saveFile?: string | null; matchId?: string | null; initial?: GameState | null; keepDirty?: boolean; resume?: BoardResume } = {}) {
+     stopReplayTimer(this.st.replay);
+     this.st.screen = 'board';
+     this.st.replay = null;
+@@ -504,22 +528,23 @@ export class App {
+     this.st.playback = null;
+     this.st.replayQueue = [];
+     this.st.lastExecutedLogId = null;
++    this.avatarPending = null;
+     this.st.expandedLog = new Set();
+     this.st.setupDraft = null;
+     this.st.kickDraft = null;
+     this.st.wizardDraft = null;
+     this.st.lesson = freshLesson();
+     interruptComputer(this);
+-    this.st.computer = { ...this.st.computer, thinking: false, paused: false, records: [], advisor: null, changes: {} };
++    this.st.computer = { ...this.st.computer, thinking: false, paused: false, background: false, records: [], advisor: null, changes: {} };
+     tickClock(this);
+     loadClock(this, game);
+-    this.replaceGame(game, { docName: opts.docName ?? null });
++    this.replaceGame(game, { docName: opts.docName ?? null, keepDirty: opts.keepDirty, resume: opts.resume });
+   }
+
+   /** V5.8: host-managed coach context of the open match (shared contract: src/platform/hostext.ts). Invalidated by replaceGame: new match, loading, undo. */
+   readonly coachStore = new CoachContextStore();
+
+-  replaceGame(game: GameState, opts: { docName?: string | null; keepDirty?: boolean; context?: { reason: 'undo'; logLength: number } | { reason: ContextResetCode } } = {}) {
++  replaceGame(game: GameState, opts: { docName?: string | null; keepDirty?: boolean; context?: { reason: 'undo'; logLength: number } | { reason: ContextResetCode }; resume?: BoardResume } = {}) {
+     if (opts.context && opts.context.reason === 'undo' && 'logLength' in opts.context) this.coachStore.rewind(opts.context.logLength);
+     else this.coachStore.invalidate({ code: opts.context && opts.context.reason !== 'undo' ? opts.context.reason : 'replace' });
+     this.st.game = game;
+@@ -535,9 +560,43 @@ export class App {
+     this.st.computer.advisor = null;
+     if (opts.docName !== undefined) this.st.docName = opts.docName;
+     this.st.dirty = !!opts.keepDirty;
++    if (opts.resume) {
++      const { selected, draft, draftHistory, stage, followUp, pauseDice, setupDraft, kickDraft, wizardDraft, lastExecutedLogId, dirty,
++        paused, background, actionBy, undo, playback } = opts.resume.state;
++      Object.assign(this.st, { selected, draft, draftHistory, stage, followUp, pauseDice, setupDraft, kickDraft, wizardDraft, lastExecutedLogId, dirty });
++      this.st.playback = playback ? { ...playback, seq: ++this.playSeq, animFrom: playback.shown } : null;
++      this.st.computer.paused = paused;
++      this.st.computer.background = background === true;
++      this.actionBy = actionBy;
++      if (undo) this.st.history = [undo];
++      this.restoreCoachContext(opts.resume.coachContext);
++      if (this.st.draft && !game.pending && !this.playbackActive() && this.draftInput()) return this.recomputePlan();
++    }
+     this.emit();
+   }
+
++  captureMatchResume(): MatchResumeState {
++    const { selected, draft, draftHistory, stage, followUp, pauseDice, setupDraft, kickDraft, wizardDraft, playback, lastExecutedLogId, dirty } = this.st;
++    return { selected, draft, draftHistory, stage, followUp, pauseDice, setupDraft, kickDraft, wizardDraft, playback, lastExecutedLogId, dirty,
++      paused: this.st.computer.paused, background: this.st.computer.background, actionBy: this.actionBy, undo: this.st.history[this.undoTarget()] ?? null };
++  }
++
++  /** Adopt locally re-verified server commands as a single checkpoint. */
++  applyBackgroundMatch(game: GameState, computerStartedAction: boolean) {
++    if (computerStartedAction) this.actionBy = 'computer';
++    this.avatarPending = null;
++    this.st.playback = null;
++    this.st.draftHistory = [];
++    this.st.lastExecutedLogId = game.log[game.log.length - 1]?.id ?? null;
++    this.replaceGame(game, { keepDirty: true });
++  }
++
++  restoreCoachContext(context: NonNullable<SaveFile['meta']>['coachContext']) {
++    const ids: Partial<Record<TeamId, { coachId: string; coachVersion?: string; schema?: string }>> = {};
++    for (const c of computerCoaches(this)) ids[c.team] = { coachId: c.entry.id, coachVersion: c.entry.version, schema: c.entry.contextSchema };
++    this.st.contextRestore = this.coachStore.restore(context as never, ids, this.game.log.length);
++  }
++
+   get game(): GameState {
+     return this.st.game;
+   }
+@@ -1057,12 +1116,16 @@ function matchSaveOptions(app: App) {
+   return { matchId: st.matchId ?? undefined, initial: st.matchInitial, ...(ctxs.coachContext ? { coachContext: ctxs.coachContext as never } : {}) };
+ }
+
++export function capturePosition(app: App, name: string, notes?: string): SaveFile {
++  tickClock(app);
++  return E.toSaveFile(withClock(app, app.game), name, notes ?? app.game.notes, matchSaveOptions(app));
++}
++
+ App.prototype.saveCurrent = async function (this: App, notes?: string) {
+   if (this.lan?.active) return this.toast('A network match is saved by the host\'s server (journal). Download the verified history from the Network match window.', 'error');
+   const name = (this.st.docName ?? '').trim();
+   if (!name) return this.set({ modal: { kind: 'saveAs' } });
+-  tickClock(this);
+-  const file = E.toSaveFile(withClock(this, this.st.game), name, notes ?? this.st.game.notes, matchSaveOptions(this));
++  const file = capturePosition(this, name, notes);
+   const json = JSON.stringify(file, null, 1);
+   try {
+     let target = this.st.saveFile;
+@@ -1086,8 +1149,7 @@ App.prototype.saveCurrent = async function (this: App, notes?: string) {
+ App.prototype.saveAs = async function (this: App, name: string, notes?: string) {
+   const clean = name.trim();
+   if (!clean) return this.toast('Please enter a name.', 'error');
+-  tickClock(this);
+-  const file = E.toSaveFile(withClock(this, this.st.game), clean, notes ?? this.st.game.notes, matchSaveOptions(this));
++  const file = capturePosition(this, clean, notes);
+   try {
+     const target = await saveUnique(this.store, clean, JSON.stringify(file, null, 1));
+     this.st.docName = clean;
+@@ -1129,9 +1191,7 @@ App.prototype.openLoaded = function (this: App, state: GameState, name: string,
+   if (state.match) {
+     this.openBoard(state, { kind: 'match', matchKind: state.match.kind }, { docName: name, saveFile: saveFile ?? null, matchId: save?.meta?.matchId ?? E.legacyMatchId(state), initial: (save?.meta?.initial as GameState | undefined) ?? null });
+     // V6: a saved coach context comes back only for the same coach, version and context schema (else a structured reason, never silently used).
+-    const ids: Partial<Record<TeamId, { coachId: string; coachVersion?: string; schema?: string }>> = {};
+-    for (const c of computerCoaches(this)) ids[c.team] = { coachId: c.entry.id, coachVersion: c.entry.version, schema: c.entry.contextSchema };
+-    this.st.contextRestore = this.coachStore.restore(save?.meta?.coachContext as never, ids, state.log.length);
++    this.restoreCoachContext(save?.meta?.coachContext);
+   }
+   else this.openBoard(state, { kind: 'practice', name, start: E.cloneState(state) }, { docName: name });
+ };
+diff --git a/src/ui/clock.ts b/src/ui/clock.ts
+index 3843616..8a3f38b 100644
+--- a/src/ui/clock.ts
++++ b/src/ui/clock.ts
+@@ -23,6 +23,10 @@ export const zeroClock = (): MatchClock => ({ totalMs: 0, A: 0, B: 0 });
+ const MAX_STEP_MS = 2000;
+ let lastTick = 0;
+
++export function resetClockSample(): void {
++  lastTick = performance.now();
++}
++
+ function isMatchBoard(app: App): boolean {
+   return app.st.ctx.kind === 'match' && !!app.game.match;
+ }
+@@ -30,7 +34,8 @@ function isMatchBoard(app: App): boolean {
+ /** Match time runs: a match is open on the board, not paused, before full time. */
+ export function clockRunning(app: App): boolean {
+   const g = app.game;
+-  return app.st.screen === 'board' && isMatchBoard(app) && g.phase !== 'fullTime' && !app.st.computer.paused;
++  return app.st.screen === 'board' && isMatchBoard(app) && g.phase !== 'fullTime' && !app.st.computer.paused &&
++    (!!app.lan?.active || !document.hidden && !app.localComputerSuspended);
+ }
+
+ /** The side whose time is running now (null: nobody has to act — pre-game, between Drives). */
+diff --git a/src/ui/computer.ts b/src/ui/computer.ts
+index 67f1235..eda3d27 100644
+--- a/src/ui/computer.ts
++++ b/src/ui/computer.ts
+@@ -288,6 +288,7 @@ export function takeBack(app: App, team: TeamId) {
+ export function driveComputer(app: App) {
+   const cs = app.st.computer;
+   if (app.st.screen !== 'board' || app.st.ctx.kind !== 'match') return;
++  if (!app.lan?.active && (document.hidden || app.localComputerSuspended)) return;
+   if (applyPendingChanges(app) || endTakeovers(app)) return;
+   if (!computerCoaches(app).length || app.st.modal) return;
+   const sp = speedOf(app);
+@@ -326,7 +327,7 @@ const reportedMissing = new Set<string>();
+ function startThinking(app: App) {
+   const game = app.game;
+   const c = coachFor(app, waitingFor(game));
+-  if (!c || app.st.computer.paused || !computerToAct(app) || app.playbackActive() || app.st.modal || Object.keys(app.st.computer.changes ?? {}).length) return;
++  if (!c || document.hidden || app.localComputerSuspended || app.st.computer.paused || !computerToAct(app) || app.playbackActive() || app.st.modal || Object.keys(app.st.computer.changes ?? {}).length) return;
+   const mine = ++token;
+   running = true;
+   app.st.computer.thinking = true;
+@@ -359,7 +360,8 @@ function startThinking(app: App) {
+   const sliced = () => {
+     const gen = planNext(game, c.team, 'balanced', {}, { profile: c.entry.profile });
+     const slice = () => {
+-      if (mine !== token || app.game !== game) {
++      if (mine !== token) return;
++      if (app.game !== game) {
+         running = false;
+         return;
+       }
+@@ -376,7 +378,8 @@ function startThinking(app: App) {
+     setTimeout(slice, 0);
+   };
+   void builtinMoveInWorker(game, c.team, c.entry.profile, () => mine !== token || app.game !== game).then((mv) => {
+-    if (mine !== token || app.game !== game) {
++    if (mine !== token) return;
++    if (app.game !== game) {
+       running = false;
+       return;
+     }
 diff --git a/src/ui/decisionkeys.ts b/src/ui/decisionkeys.ts
 index 4c3d15d..e3dfe6b 100644
 --- a/src/ui/decisionkeys.ts
@@ -42,10 +271,30 @@ index 4c3d15d..e3dfe6b 100644
      let best = Infinity;
      c.items.forEach((item, i) => {
 diff --git a/src/ui/main.ts b/src/ui/main.ts
-index 5bc0dd5..1aec4c4 100644
+index 5bc0dd5..8502ba8 100644
 --- a/src/ui/main.ts
 +++ b/src/ui/main.ts
-@@ -114,7 +114,7 @@ export function boot(root: HTMLElement): App {
+@@ -30,6 +30,8 @@ import { exportCurrentHistory } from './historyio';
+ import { installDropImport } from './dropimport';
+ import { openAuthor, openTraining, trainingActive, trainingCard } from './trainingui';
+ import { openLan, restoreLan } from './lanclient';
++import { installMatchRecovery, isBrowserLocalMatch, toggleSoloBackground } from './resume';
++import { supportsBackgroundMatch } from './solo-background';
+
+ declare global {
+   interface Window {
+@@ -93,9 +95,8 @@ export function boot(root: HTMLElement): App {
+   (window as unknown as { bloodboardCoaches: () => unknown }).bloodboardCoaches = () => loadedCoachReport();
+   (window as unknown as { bloodboardOpenPractice: (i?: number) => void }).bloodboardOpenPractice = (i = 0) => openPractice(app, i);
+   void loadProgress(app);
+-  void restoreLan(app);
+   // V5.5: the AI folder (profiles and strategy modules) and the remembered set-up (Mac app: Settings/setup.json).
+-  void loadAIFolder(app);
++  const aiLoaded = loadAIFolder(app);
+   void loadEngineSettings().then(() => app.emit());
+   void syncSetup(() => app.emit());
+   setTopCards((a) => [renderMatchPanel(a), trainingCard(a), practiceCard(a), currentTutorial(a) ? renderTutorialCard(a) : null]);
+@@ -114,7 +115,7 @@ export function boot(root: HTMLElement): App {
        h('section', { class: 'log' }),
        h('nav', { class: 'phone-panes', 'aria-label': 'Match panels' },
          ([['pitch', 'Pitch', 'board'], ['rail', 'Sideline', 'teams'], ['log', 'Action log', 'learn']] as const).map(([pane, label, icon]) =>
@@ -54,7 +303,7 @@ index 5bc0dd5..1aec4c4 100644
      ),
      h('div', { class: 'modalhost' }),
      h('div', { class: 'toasthost' }),
-@@ -151,6 +151,25 @@ export function boot(root: HTMLElement): App {
+@@ -151,6 +152,25 @@ export function boot(root: HTMLElement): App {
      if (pane === 'log' && !app.st.logOpen) app.set({ logOpen: true });
    }
 
@@ -80,7 +329,7 @@ index 5bc0dd5..1aec4c4 100644
    let phoneMenuOpen = false;
    function phoneMenu(open: boolean) {
      phoneMenuOpen = open;
-@@ -180,6 +199,7 @@ export function boot(root: HTMLElement): App {
+@@ -180,6 +200,7 @@ export function boot(root: HTMLElement): App {
      host.appendChild(renderInspection(app, id, !!(benchHoverId || hoverPlayer)));
    }
    document.addEventListener('pointerdown', (ev) => {
@@ -88,7 +337,7 @@ index 5bc0dd5..1aec4c4 100644
      if (phoneMenuOpen && !(ev.target as Element | null)?.closest('.topbar')) phoneMenu(false);
      if (fileMenuOpen && !(ev.target as Element | null)?.closest?.('.dropdown')) {
        fileMenuOpen = false;
-@@ -188,6 +208,12 @@ export function boot(root: HTMLElement): App {
+@@ -188,6 +209,12 @@ export function boot(root: HTMLElement): App {
    });
 
    layout.addEventListener('keydown', ev => {
@@ -101,7 +350,7 @@ index 5bc0dd5..1aec4c4 100644
      if (ev.key === 'Escape' && phoneMenuOpen) {
        ev.stopPropagation();
        phoneMenu(false);
-@@ -197,6 +223,8 @@ export function boot(root: HTMLElement): App {
+@@ -197,6 +224,8 @@ export function boot(root: HTMLElement): App {
 
    function topbar() {
      const header = $('.topbar');
@@ -110,7 +359,7 @@ index 5bc0dd5..1aec4c4 100644
      clear(header);
      const st = app.st;
      header.appendChild(h('button', { class: 'brand linkbtn', title: 'Home', onclick: () => { phoneMenu(false); app.set({ screen: 'home', modal: null }); } }, uiIcon('exhibition'), h('div', null, h('div', { class: 'title' }, 'Bloodboard Unified'), h('div', { class: 'subtitle' }, `Browser edition · ${E.BUILD_FINGERPRINT.version}`))));
-@@ -206,7 +234,7 @@ export function boot(root: HTMLElement): App {
+@@ -206,7 +235,7 @@ export function boot(root: HTMLElement): App {
      // Regular commands dismiss the phone menu. The File button opens its own submenu.
      t.addEventListener('click', ev => {
        const b = (ev.target as Element).closest('button');
@@ -119,12 +368,17 @@ index 5bc0dd5..1aec4c4 100644
      }, true);
      t.addEventListener('change', () => phoneMenu(false));
      const nav = h(
-@@ -265,12 +293,15 @@ export function boot(root: HTMLElement): App {
+@@ -265,12 +294,20 @@ export function boot(root: HTMLElement): App {
      menu.appendChild(h('button', { class: `btn small ${st.showTZ ? 'on' : ''}`, title: 'Toggle Tackle Zone shading (T)', onclick: () => app.set({ showTZ: !st.showTZ }) }, 'Tackle zones'));
      menu.appendChild(h('button', { class: `btn small ${st.showReach ? 'on' : ''}`, title: 'Toggle the movement area of the selected player (R)', onclick: () => { app.st.showReach = !st.showReach; app.savePrefs(); app.emit(); } }, 'Move area'));
      menu.appendChild(h('button', { class: `btn small ${st.pitchOrientation === 'vertical' ? 'on' : ''}`, id: 'pitch-orientation-toggle', 'aria-pressed': st.pitchOrientation === 'vertical' ? 'true' : 'false', title: 'Switch between horizontal and vertical pitch views', onclick: () => app.setPitchOrientation(st.pitchOrientation === 'vertical' ? 'horizontal' : 'vertical') }, st.pitchOrientation === 'vertical' ? 'Horizontal pitch' : 'Vertical pitch'));
 +    if (compactBoard.matches && app.pitchOrientationLocked)
 +      menu.appendChild(h('button', { class: 'btn small', id: 'pitch-orientation-auto', onclick: () => app.followScreenPitchOrientation() }, 'Follow screen rotation'));
++    if (isBrowserLocalMatch(app) && (st.computer.background || supportsBackgroundMatch(app.game))) {
++      const enabled = st.computer.background;
++      menu.appendChild(h('button', { class: `btn small ${enabled ? 'on' : ''}`, id: 'solo-background-toggle',
++        'aria-pressed': String(enabled), onclick: () => void toggleSoloBackground(app) }, 'Let the server run the standard computer while away'));
++    }
      menu.appendChild(h('button', { class: 'btn small ghost', onclick: () => app.set({ modal: { kind: 'help' } }) }, 'Help'));
      const ground = h('select', { id: 'arena-select', 'aria-label': 'Pitch theme', title: 'Pitch theme',
        onchange: (event: Event) => { st.arena = arenaChoice((event.target as HTMLSelectElement).value); app.savePrefs(); app.emit(); } },
@@ -135,7 +389,7 @@ index 5bc0dd5..1aec4c4 100644
    }
 
    function goSetup() {
-@@ -397,6 +428,8 @@ export function boot(root: HTMLElement): App {
+@@ -397,6 +434,8 @@ export function boot(root: HTMLElement): App {
      dockDugouts();
      topbar();
      const onBoard = app.st.screen === 'board';
@@ -144,7 +398,7 @@ index 5bc0dd5..1aec4c4 100644
      $('.boardscreen').style.display = onBoard ? '' : 'none';
      if (!onBoard && $('.boardscreen').dataset.mobilePane !== 'pitch') showPhonePane('pitch');
      $('.boardscreen').classList.toggle('log-collapsed', !app.st.logOpen);
-@@ -409,11 +442,30 @@ export function boot(root: HTMLElement): App {
+@@ -409,11 +448,30 @@ export function boot(root: HTMLElement): App {
      } else {
        if (app.st.ctx.kind === 'match') ensureDraft(app);
        const sw = $('.scorewrap');
@@ -176,6 +430,56 @@ index 5bc0dd5..1aec4c4 100644
        pitchTools();
        renderPitch(app, $('.pitchhost'));
        legend();
+@@ -1119,9 +1177,11 @@ export function boot(root: HTMLElement): App {
+
+   app.onChange(render);
+   initPitchInput();
++  const restoreMatch = installMatchRecovery(app);
+   // The computer opponent acts after a render when it is its turn to.
+   app.onChange(() => driveComputer(app));
+   render();
++  void Promise.allSettled([restoreLan(app), aiLoaded]).then(restoreMatch);
+   void openPractice;
+   return app;
+ }
+diff --git a/src/ui/onlinecoaches.ts b/src/ui/onlinecoaches.ts
+index e465262..2f7bee9 100644
+--- a/src/ui/onlinecoaches.ts
++++ b/src/ui/onlinecoaches.ts
+@@ -143,6 +143,7 @@ function providerCard(app: App, p: ProviderStatus): HTMLElement {
+   const models = oc.models[p.id] ?? [];
+   const ready = p.id === 'deepseek' ? !!p.configured : !!p.connected;
+   const status = p.unavailable ? `Unavailable: ${p.unavailable.message}`
++    : p.id === 'codex' ? (ready ? 'Using the ChatGPT account signed into Codex on this Mac.' : 'Sign into Codex with your ChatGPT account.')
+     : p.id === 'deepseek'
+       ? (p.configured ? `Key stored (${p.keyStorage === 'keychain' ? 'macOS Keychain' : p.keyStorage === 'environment' ? 'environment variable' : 'this session only — not saved'}). ${p.lastCheck ? (p.lastCheck.ok ? 'Last connection check: OK.' : `Last check failed: ${p.lastCheck.error?.message ?? 'error'}`) : 'Not checked yet.'}` : 'No API key yet.')
+       : p.session ? (p.session.state === 'connected' && p.session.sharing ? `Signed in${p.session.identityLabel ? ` as ${p.session.identityLabel}` : ''}. Subscription route; no API key.` : p.session.state === 'connected' ? 'Signed in, but token sharing is off in the ChatGPT account settings.' : p.session.state === 'reauth_required' ? 'Sign-in expired. Sign in again.' : 'Not signed in.') : 'Not signed in.';
+@@ -151,6 +152,7 @@ function providerCard(app: App, p: ProviderStatus): HTMLElement {
+       h('input', { type: 'password', id: 'oc-deepseek-key', autocomplete: 'off', spellcheck: 'false', placeholder: 'DeepSeek API key', style: 'flex:1', value: oc.keyDraft, oninput: (e: Event) => { oc.keyDraft = (e.target as HTMLInputElement).value; } }),
+       h('button', { class: 'btn small primary', id: 'oc-deepseek-save', disabled: !!oc.busy, onclick: act(app, 'Saving key…', async () => { const k = oc.keyDraft; oc.keyDraft = ''; await call('/providers/deepseek/key', 'POST', { key: k }); oc.notice = 'Key saved. It is held by the bridge, not by this page.'; }) }, 'Save key'),
+       p.configured ? h('button', { class: 'btn small ghost', id: 'oc-deepseek-remove', onclick: act(app, 'Removing key…', async () => { await call('/providers/deepseek/key', 'DELETE'); oc.models.deepseek = []; }) }, 'Remove key') : null)
++    : p.id === 'codex' ? (ready ? null : h('button', { class: 'btn small primary', id: 'oc-codex-signin', disabled: !!p.unavailable || p.signIn?.state === 'pending', onclick: act(app, 'Starting sign-in…', async () => { await call('/providers/codex/signin', 'POST', {}); oc.notice = 'Finish signing into Codex in the browser.'; }) }, p.signIn?.state === 'pending' ? 'Waiting for ChatGPT sign-in' : 'Sign in with ChatGPT'))
+     : h('div', { class: 'btnrow', style: 'margin:6px 0' },
+       p.session?.state === 'connected' && p.session.sharing
+         ? h('button', { class: 'btn small ghost', id: 'oc-luna-signout', onclick: act(app, 'Signing out…', async () => { await call('/providers/luna/signout', 'POST', {}); oc.models.luna = []; }) }, 'Sign out')
+@@ -177,7 +179,7 @@ function providerCard(app: App, p: ProviderStatus): HTMLElement {
+ export function onlineCoachesModal(app: App): HTMLElement {
+   const paired = !!oc.pairing;
+   const body: Array<HTMLElement | null> = [
+-    h('p', { class: 'muted small' }, 'Online coaches run through a small program on this computer (the online-coach bridge). It holds your DeepSeek key or ChatGPT sign-in; this page and Match Lab never see them. Online coaches decide actions and rule choices; set-up and kick-off use the built-in coach, and any failure is shown and recorded as a fallback.'),
++    h('p', { class: 'muted small' }, 'Choose an account and model, then install it for use in matches and Match Lab. Newly installed coaches can set formations, place kicks, choose actions and answer rule decisions. The match reports any fallback.'),
+     oc.error ? h('div', { class: 'notice error', id: 'oc-error' }, oc.error) : null,
+     oc.notice ? h('div', { class: 'notice', id: 'oc-notice' }, oc.notice) : null,
+     oc.busy ? h('div', { class: 'muted small' }, oc.busy) : null,
+@@ -203,7 +205,7 @@ export function onlineCoachesModal(app: App): HTMLElement {
+     body.push(h('div', { class: 'btnrow' }, h('button', { class: 'btn small ghost', id: 'oc-unpair', onclick: () => { savePairing(null); oc.providers = []; app.emit(); } }, 'Forget pairing')));
+   }
+   body.push(h('div', { class: 'btnrow' }, h('button', { class: 'btn', id: 'oc-close', onclick: () => app.set({ modal: null }) }, 'Close')));
+-  return shell(app, 'Online coaches — DeepSeek and ChatGPT Luna', body, true);
++  return shell(app, 'Online coaches', body, true);
+ }
+
+ /** Test hook (UI flows): the panel's state without credentials. */
 diff --git a/src/ui/panels.ts b/src/ui/panels.ts
 index 2d840e5..3f8b8c4 100644
 --- a/src/ui/panels.ts
@@ -634,6 +938,609 @@ index 9f33e50..6630bbb 100644
    const scale = profile ? (down ? Math.min(1, profile.scale) : profile.scale) : 1;
    const flip = facing?.x && profile && facing.x !== profile.facing ? -1 : 1;
    const artTransform = profile ? `translate(0 ${(profile.anchorY ?? 10) * (1 - scale)}) scale(${flip * scale} ${scale})` : null;
+diff --git a/src/ui/resume.ts b/src/ui/resume.ts
+new file mode 100644
+index 0000000..062c351
+--- /dev/null
++++ b/src/ui/resume.ts
+@@ -0,0 +1,368 @@
++import { capturePosition, type App, type MatchResumeState } from './app';
++import { resetClockSample } from './clock';
++import { interruptComputer } from './computer';
++import { E, type GameState, type SaveFile } from './engine-global';
++import { backgroundJobsAvailable, eligibleBackgroundCoach, prepareBackgroundJob, readBackgroundJob, replayBackgroundJob, startBackgroundJob, supportsBackgroundMatch, type BackgroundJob } from './solo-background';
++
++const PREFIX = 'bloodboard.match-resume.v1';
++const TAB = `${PREFIX}.tab`;
++const LAST = `${PREFIX}.last`;
++
++interface LocalMatch {
++  position: SaveFile;
++  saveFile: string | null;
++  ui?: MatchResumeState;
++  backgroundJob?: BackgroundJob;
++  attemptedTurn?: string;
++}
++
++interface Checkpoint {
++  version: 1;
++  revision: number;
++  match: LocalMatch | null;
++}
++
++const store = (kind: 'localStorage' | 'sessionStorage') => {
++  try { return window[kind]; } catch { return null; }
++};
++function read(storage: Storage | null, key: string): string | null {
++  try { return storage?.getItem(key) ?? null; } catch { return null; }
++}
++function write(storage: Storage | null, key: string, value: string): boolean {
++  try {
++    if (!storage) return false;
++    storage.setItem(key, value);
++    return true;
++  } catch { return false; }
++}
++
++let database: Promise<IDBDatabase | null> | undefined;
++function openDatabase(): Promise<IDBDatabase | null> {
++  return database ??= new Promise(resolve => {
++    try {
++      const request = indexedDB.open(PREFIX, 1);
++      request.onupgradeneeded = () => request.result.createObjectStore('tabs');
++      request.onsuccess = () => resolve(request.result);
++      request.onerror = request.onblocked = () => resolve(null);
++    } catch { resolve(null); }
++  });
++}
++
++async function readLarge(key: string): Promise<string | null> {
++  const db = await openDatabase();
++  if (!db) return null;
++  return new Promise(resolve => {
++    try {
++      const request = db.transaction('tabs').objectStore('tabs').get(key);
++      request.onsuccess = () => resolve(typeof request.result === 'string' ? request.result : null);
++      request.onerror = () => resolve(null);
++    } catch { resolve(null); }
++  });
++}
++
++async function writeLarge(key: string, text: string): Promise<boolean> {
++  const db = await openDatabase();
++  if (!db) return false;
++  return new Promise(resolve => {
++    try {
++      const transaction = db.transaction('tabs', 'readwrite');
++      transaction.oncomplete = () => resolve(true);
++      transaction.onabort = transaction.onerror = () => resolve(false);
++      transaction.objectStore('tabs').put(text, key);
++    } catch { resolve(false); }
++  });
++}
++
++function decode(text: string | null): Checkpoint | null {
++  try {
++    const value = JSON.parse(text ?? 'null') as Checkpoint | null;
++    if (value?.version !== 1 || !Number.isSafeInteger(value.revision)) return null;
++    if (value.match === null) return value;
++    const match = value.match;
++    const parsed = E.parseSaveFile(JSON.stringify(match.position));
++    if (!parsed.ok || !parsed.save.state.match) return null;
++    const ui = match.ui;
++    const pb = ui?.playback;
++    const usableUi = ui && typeof ui.paused === 'boolean' && typeof ui.pauseDice === 'boolean' && Array.isArray(ui.draftHistory) &&
++      (!ui.draft || Array.isArray(ui.draft.path)) &&
++      (!pb || Array.isArray(pb.events) && Array.isArray(pb.before?.players) &&
++        Number.isSafeInteger(pb.shown) && pb.shown >= 0 && pb.shown <= pb.events.length);
++    return { ...value, match: { ...match, position: parsed.save, ui: usableUi ? ui : undefined } };
++  } catch { return null; }
++}
++
++export function isBrowserLocalMatch(app: App): boolean {
++  return app.store.kind === 'browser' && app.st.screen === 'board' && app.st.ctx.kind === 'match' && !!app.game.match &&
++    (!app.lan || app.lan.status === 'closed' && app.lan.room !== app.st.matchId);
++}
++
++async function timed<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
++  const controller = new AbortController();
++  const timeout = setTimeout(() => controller.abort(), 4000);
++  try { return await run(controller.signal); }
++  finally { clearTimeout(timeout); }
++}
++
++export async function toggleSoloBackground(app: App): Promise<void> {
++  const context = app.st.ctx;
++  if (app.st.computer.background) app.st.computer.background = false;
++  else {
++    const available = await timed(backgroundJobsAvailable);
++    if (app.st.ctx !== context || !isBrowserLocalMatch(app) || !supportsBackgroundMatch(app.game)) return;
++    if (!available) return app.toast('The server cannot run a computer turn in the background right now.', 'error');
++    app.st.computer.background = true;
++  }
++  app.emit();
++}
++
++/** Local games resume from a saved state. The online room journal remains authoritative for network games. */
++export function installMatchRecovery(app: App) {
++  if (app.store.kind !== 'browser') return () => {};
++  const local = store('localStorage');
++  const session = store('sessionStorage');
++  const locks = navigator.locks;
++  // Older engines without Web Locks can recover their own tab without writing a shared slot.
++  const disk = locks ? local : session;
++  let slot = '';
++  let owned = false;
++  let release: (() => void) | undefined;
++  let revision = 0;
++  let ready = false;
++  let active = false;
++  let previous: unknown[] = [];
++  let warned = false;
++  let largeWrites = Promise.resolve(true);
++  let attemptedTurn: string | undefined;
++  let delegated: { game: GameState; ticket: BackgroundJob } | null = null;
++  let launching = false;
++  let showing = false;
++  let polling: AbortController | null = null;
++  const initialContext = app.st.ctx;
++
++  const roomConnected = () => !!app.lan && app.lan.status !== 'closed';
++  const localMatch = () => isBrowserLocalMatch(app);
++  function claim(id: string): Promise<boolean> {
++    if (!locks) return Promise.resolve(true);
++    return new Promise(resolve => {
++      void locks.request(`${PREFIX}:${id}`, { ifAvailable: true }, lock => {
++        if (!lock) { resolve(false); return; }
++        return new Promise<void>(unlock => {
++          release = unlock;
++          resolve(true);
++        });
++      }).catch(() => resolve(false));
++    });
++  }
++
++  function adopt(id: string) {
++    slot = id;
++    owned = true;
++    write(session, TAB, id);
++  }
++
++  function persist(force = false): Promise<boolean> {
++    if (!ready || !owned) return Promise.resolve(false);
++    const current = localMatch();
++    if (!current && !active) return Promise.resolve(true);
++    const ui = current ? app.captureMatchResume() : null;
++    const backgroundJob = delegated?.game === app.game ? delegated.ticket : undefined;
++    const signature = [app.st.ctx, current, app.game, app.game.rng.counter, app.game.log.length,
++      ui?.selected, ui?.paused, ui?.background, ui?.pauseDice, ui?.draft, ui?.draftHistory.length, ui?.stage, ui?.followUp,
++      ui?.setupDraft?.positions, ui?.kickDraft?.kicker, ui?.kickDraft?.target, ui?.kickDraft?.useKick,
++      ui?.wizardDraft, ui?.playback, ui?.playback?.shown, ui?.dirty, app.st.docName, app.st.saveFile, backgroundJob, attemptedTurn];
++    if (!force && signature.every((part, i) => part === previous[i])) return largeWrites;
++    previous = signature;
++    active = current;
++    const key = `${PREFIX}:${slot}`;
++    const rev = ++revision;
++    const saveFile = app.st.saveFile;
++    const match = ui ? { position: capturePosition(app, app.st.docName ?? app.game.title ?? 'Match'), saveFile, ui, backgroundJob, attemptedTurn } : null;
++    const text = JSON.stringify({ version: 1, revision: rev, match } satisfies Checkpoint);
++    const publish = async (ok: boolean) => {
++      if (revision !== rev || slot !== key.slice(PREFIX.length + 1)) return ok;
++      if (ok && current && locks && !write(local, LAST, slot)) ok = await writeLarge(LAST, slot);
++      if (ok) {
++        warned = false;
++      } else if (!warned) {
++        warned = true;
++        app.toast('Could not save this match for automatic recovery. Use File to save or export it.', 'error');
++      }
++      return ok;
++    };
++    if (write(disk, key, text)) return publish(true);
++    if (!locks) return publish(false);
++    // Queue IndexedDB writes so a later checkpoint (or explicit exit) cannot be undone by an older async write.
++    largeWrites = largeWrites.then(async () => publish(await writeLarge(key, text)));
++    return largeWrites;
++  }
++
++  async function start() {
++    const tab = read(session, TAB);
++    const candidate = tab ?? (locks ? read(local, LAST) ?? await readLarge(LAST) : null);
++    const stillStarting = app.st.ctx === initialContext && app.st.screen === 'home' && !roomConnected();
++    let saved: Checkpoint | null = null;
++    if (candidate && stillStarting && await claim(candidate)) {
++      adopt(candidate);
++      const key = `${PREFIX}:${candidate}`;
++      saved = decode(read(disk, key));
++      const large = locks ? decode(await readLarge(key)) : null;
++      if (large && (!saved || large.revision > saved.revision)) saved = large;
++    } else {
++      const fresh = E.newMatchId();
++      if (await claim(fresh)) adopt(fresh);
++    }
++    revision = saved?.revision ?? 0;
++    const match = saved?.match;
++    // Loading browser storage must not take over a room or a board the user opened while waiting.
++    if (match && app.st.ctx === initialContext && app.st.screen === 'home' && !app.st.modal && !roomConnected()) {
++      const { position } = match;
++      active = true;
++      attemptedTurn = match.attemptedTurn;
++      if (match.backgroundJob && match.ui?.background) {
++        delegated = { game: position.state, ticket: match.backgroundJob };
++        app.localComputerSuspended = true;
++      }
++      app.openBoard(position.state, { kind: 'match', matchKind: position.state.match!.kind }, {
++        docName: typeof position.name === 'string' ? position.name : null,
++        saveFile: typeof match.saveFile === 'string' ? match.saveFile : null, matchId: position.meta?.matchId,
++        initial: position.meta?.initial, resume: match.ui ? { state: match.ui, coachContext: position.meta?.coachContext } : undefined,
++      });
++    }
++    ready = true;
++    void persist();
++    if (!document.hidden) void show();
++  }
++
++  function forgetJob() {
++    delegated = null;
++    polling?.abort();
++    app.localComputerSuspended = false;
++  }
++
++  function offerComputerTurn() {
++    const g = app.game;
++    if (!ready || !owned || delegated || launching || !app.st.computer.background ||
++        !localMatch() || app.st.computer.paused || app.playbackActive()) return;
++    const team = eligibleBackgroundCoach(g);
++    if (!team) return;
++    const turn = `${app.st.matchId}:${g.match?.half}:${g.match?.drive}:${g.turn.active}:${g.teams[g.turn.active].turn}:${team}`;
++    if (turn === attemptedTurn) return;
++    attemptedTurn = turn;
++    interruptComputer(app);
++    // Claim the baseline before driveComputer sees it. Submit once in the foreground so a mobile process freeze
++    // cannot prevent a deliberately enabled server job from starting at the first eligible point.
++    app.localComputerSuspended = true;
++    void delegate(g);
++  }
++
++  async function delegate(game: GameState) {
++    launching = true;
++    try {
++      const ticket = await prepareBackgroundJob(game).catch(() => null);
++      if (!ticket || !owned || !localMatch() || !app.st.computer.background ||
++          app.st.computer.paused || app.game !== game || app.playbackActive()) return;
++      const job = { game, ticket };
++      delegated = job;
++      if (!await persist(true)) {
++        if (delegated === job) forgetJob();
++        return;
++      }
++      if (delegated !== job) return;
++      // The opaque ticket and exact base were saved before the request. A lost answer is resolved by querying that ticket.
++      await timed(signal => startBackgroundJob(ticket, game, signal));
++      if (!document.hidden && delegated === job) await recoverJob();
++    } finally {
++      launching = false;
++      if (!delegated) {
++        app.localComputerSuspended = false;
++        if (!document.hidden && localMatch()) app.emit();
++      }
++    }
++  }
++
++  async function recoverJob() {
++    const job = delegated;
++    if (!job) return;
++    const controller = new AbortController();
++    polling = controller;
++    const timeout = setTimeout(() => controller.abort(), 8000);
++    try {
++      for (let attempt = 0; attempt < 8 && !controller.signal.aborted && !document.hidden && job === delegated; attempt++) {
++        const result = await readBackgroundJob(job.ticket, controller.signal);
++        if (!result.ok ? result.code === 'not_found' && attempt < 2 : result.status === 'running') {
++          await new Promise(resolve => setTimeout(resolve, 700));
++          continue;
++        }
++        if (result.ok && (result.status === 'done' || result.status === 'partial')) {
++          const replayed = await replayBackgroundJob(job.game, job.ticket, result);
++          if (replayed && job === delegated && app.game === job.game && localMatch() && !document.hidden && app.st.computer.background) {
++            delegated = null;
++            app.applyBackgroundMatch(replayed.game, replayed.steps.some(step => step.command.kind === 'action'));
++            app.toast(`Recovered ${replayed.steps.length} computer steps from the server.`);
++          }
++        }
++        break;
++      }
++    } finally {
++      clearTimeout(timeout);
++      if (polling === controller) polling = null;
++      if (!document.hidden && delegated === job) forgetJob();
++      if (!document.hidden && !delegated) app.localComputerSuspended = false;
++    }
++  }
++
++  function hide() {
++    if (!localMatch()) return;
++    interruptComputer(app);
++    polling?.abort();
++    resetClockSample();
++    void persist(true);
++    offerComputerTurn();
++  }
++
++  async function show() {
++    if (!ready || showing) return;
++    showing = true;
++    try {
++      resetClockSample();
++      if (!owned && slot) {
++        if (await claim(slot)) owned = true;
++        else {
++          const fresh = E.newMatchId();
++          if (await claim(fresh)) {
++            adopt(fresh);
++            revision = 0;
++            forgetJob();
++          }
++        }
++      }
++      if (!localMatch() || document.hidden) return;
++      if (delegated && !launching) await recoverJob();
++      if (document.hidden || !localMatch()) return;
++      resetClockSample();
++      void persist(true);
++      app.emit();
++    } finally {
++      showing = false;
++    }
++  }
++
++  app.onChange(() => {
++    if (delegated && (!localMatch() || app.game !== delegated.game || !app.st.computer.background || app.st.computer.paused)) forgetJob();
++    void persist();
++    offerComputerTurn();
++  });
++  document.addEventListener('visibilitychange', () => {
++    if (document.hidden) hide();
++    else void show();
++  });
++  window.addEventListener('pagehide', () => {
++    hide();
++    // A cached page releases ownership too. Reclaim it (or use a new slot) if it later returns.
++    release?.();
++    release = undefined;
++    owned = false;
++  });
++  window.addEventListener('pageshow', event => { if (event.persisted) void show(); });
++  return start;
++}
+diff --git a/src/ui/solo-background.ts b/src/ui/solo-background.ts
+new file mode 100644
+index 0000000..d8218c3
+--- /dev/null
++++ b/src/ui/solo-background.ts
+@@ -0,0 +1,223 @@
++import { BUNDLED_FILES, coachById, DEFAULT_AI_ID, waitingFor } from '../ai/index';
++import { E, type ActionInput, type GameState, type TeamId } from './engine-global';
++
++const API = '/api/solo-ai';
++const SUPPORTED_STEPS = 64;
++const BODY_LIMIT = 256 * 1024;
++const REPLY_LIMIT = 68 * 1024;
++const tokenPattern = /^[a-f0-9]{64}$/;
++const profile = BUNDLED_FILES.find(file => file.id === DEFAULT_AI_ID)!;
++
++export interface BackgroundJob {
++  jobId: string;
++  baseHash: string;
++  rulesHash: string;
++  /** Keeps the exact original board local. Only baseHash goes to the server. */
++  localHash: string;
++}
++
++export type BackgroundCommand = { kind: 'action'; input: ActionInput }
++  | { kind: 'decision'; requestId: string; optionId: string };
++type JobResult = {
++  ok: true;
++  jobId: string;
++  baseHash: string;
++  rulesHash: string;
++  status: 'running' | 'done' | 'partial' | 'failed';
++  commands: BackgroundCommand[];
++};
++export type BackgroundStatus = JobResult | { ok: false; code: string };
++export interface BackgroundReplay {
++  game: GameState;
++  steps: { before: GameState; command: BackgroundCommand }[];
++}
++
++export function canUseBackgroundJobs(): boolean {
++  return !!globalThis.crypto?.subtle &&
++    (location.protocol === 'https:' || location.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname));
++}
++
++function recordedComputer(game: GameState): TeamId | null {
++  if (!game.match || game.options.ffbParity !== E.FFB_PARITY || game.rulesEdition !== 'faq2026') return null;
++  const a = E.coachOf(game, 'A'), b = E.coachOf(game, 'B');
++  if (!!a === !!b) return null;
++  const recording = a ?? b;
++  if (!recording || recording.takeover || recording.ai !== profile.id ||
++      (recording.version && recording.version !== profile.version)) return null;
++  return a ? 'A' : 'B';
++}
++
++function originalComputerTurn(game: GameState): TeamId | null {
++  if (game.phase !== 'play' || (game.match?.pendingPhase && game.match.pendingPhase.type !== 'charge')) return null;
++  const team = recordedComputer(game);
++  return waitingFor(game) === team ? team : null;
++}
++
++function installedComputer(game: GameState): TeamId | null {
++  if (!canUseBackgroundJobs()) return null;
++  const team = recordedComputer(game);
++  const installed = coachById(profile.id);
++  if (!team || installed?.kind !== 'parameters' || installed.version !== profile.version ||
++      installed.implementation !== profile.implementation ||
++      JSON.stringify(installed.profile?.parameters) !== JSON.stringify(profile.parameters)) return null;
++  return team;
++}
++
++export function supportsBackgroundMatch(game: GameState): boolean {
++  return game.phase !== 'fullTime' && installedComputer(game) !== null;
++}
++
++export function eligibleBackgroundCoach(game: GameState): TeamId | null {
++  return installedComputer(game) ? originalComputerTurn(game) : null;
++}
++
++/** Current rules data only; the local replay retains the full match record and names. */
++function backgroundState(game: GameState): GameState {
++  const { clock, title, notes, ...state } = game;
++  void clock; void title; void notes;
++  return {
++    ...state,
++    log: [],
++    teams: {
++      A: { ...game.teams.A, name: 'A', color: '', accent: '' },
++      B: { ...game.teams.B, name: 'B', color: '', accent: '' },
++    },
++    players: game.players.map(p => {
++      const { defId, ...player } = p;
++      void defId;
++      return { ...player, name: p.id };
++    }),
++    match: game.match ? {
++      ...game.match,
++      matchId: undefined,
++      teamIds: { A: 'A', B: 'B' },
++      ...('missedForInjury' in game.match ? { missedForInjury: undefined } : {}),
++      mirror: undefined,
++      options: {
++        ...game.match.options,
++        coaches: game.match.options.coaches && Object.fromEntries(Object.entries(game.match.options.coaches)
++          .map(([team, coach]) => [team, { ai: coach.ai, version: coach.version, style: coach.style, takeover: coach.takeover }])),
++      },
++    } : undefined,
++    pending: game.pending ? {
++      ...game.pending,
++      base: backgroundState(game.pending.base),
++      request: {
++        ...game.pending.request, prompt: '',
++        options: game.pending.request.options.map(option => ({ ...option, label: '' })),
++      },
++      decisions: game.pending.decisions.map(decision => ({ ...decision, prompt: '', label: '' })),
++      events: [], plan: undefined,
++    } : null,
++  };
++}
++
++const asHex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
++const encoded = (text: string) => new TextEncoder().encode(text);
++async function hash(text: string): Promise<string> {
++  return asHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoded(text))));
++}
++const localFingerprint = (game: GameState) => hash(JSON.stringify({ ...game, clock: undefined }));
++
++export async function prepareBackgroundJob(game: GameState): Promise<BackgroundJob> {
++  if (!eligibleBackgroundCoach(game)) throw new Error('No supported computer turn is waiting.');
++  const [baseHash, localHash] = await Promise.all([hash(JSON.stringify(backgroundState(game))), localFingerprint(game)]);
++  return { jobId: asHex(crypto.getRandomValues(new Uint8Array(32))), baseHash, rulesHash: E.BUILD_FINGERPRINT.rulesHash, localHash };
++}
++
++function validJob(job: BackgroundJob): boolean {
++  return !!job && job.rulesHash === E.BUILD_FINGERPRINT.rulesHash &&
++    [job.jobId, job.baseHash, job.localHash].every(value => typeof value === 'string' && tokenPattern.test(value));
++}
++
++function matchesReply(job: BackgroundJob, reply: JobResult): boolean {
++  return reply.jobId === job.jobId && reply.baseHash === job.baseHash && reply.rulesHash === job.rulesHash &&
++    ['running', 'done', 'partial', 'failed'].includes(reply.status) &&
++    Array.isArray(reply.commands) && reply.commands.length <= SUPPORTED_STEPS;
++}
++
++export async function backgroundJobsAvailable(signal?: AbortSignal): Promise<boolean> {
++  if (!canUseBackgroundJobs()) return false;
++  try {
++    const response = await fetch(API, { signal, credentials: 'omit', redirect: 'error', cache: 'no-store' });
++    return response.ok && (await response.json()).available === true;
++  } catch {
++    return false;
++  }
++}
++
++async function request(job: BackgroundJob, method: 'GET' | 'POST', body: string | undefined, signal?: AbortSignal): Promise<BackgroundStatus> {
++  if (!canUseBackgroundJobs() || !validJob(job)) return { ok: false, code: 'unavailable' };
++  try {
++    const headers: Record<string, string> = { Authorization: 'Bearer ' + job.jobId };
++    if (body) headers['Content-Type'] = 'application/json';
++    const response = await fetch(API, { method, body, headers, signal, credentials: 'omit', redirect: 'error', cache: 'no-store', keepalive: method === 'POST' && !!body && encoded(body).byteLength < 60 * 1024 });
++    const text = await response.text();
++    if (encoded(text).byteLength > REPLY_LIMIT) return { ok: false, code: 'invalid_reply' };
++    const data = JSON.parse(text);
++    if (!response.ok) return { ok: false, code: typeof data?.code === 'string' ? data.code : 'unavailable' };
++    return data?.ok === true && matchesReply(job, data) ? data : { ok: false, code: 'invalid_reply' };
++  } catch {
++    return { ok: false, code: 'unavailable' };
++  }
++}
++
++export async function startBackgroundJob(job: BackgroundJob, game: GameState, signal?: AbortSignal): Promise<BackgroundStatus> {
++  if (!canUseBackgroundJobs() || !validJob(job) || !eligibleBackgroundCoach(game) ||
++      await localFingerprint(game) !== job.localHash) return { ok: false, code: 'wrong_base' };
++  const body = JSON.stringify({ baseHash: job.baseHash, rulesHash: job.rulesHash, state: backgroundState(game) });
++  if (encoded(body).byteLength > BODY_LIMIT) return { ok: false, code: 'too_large' };
++  return request(job, 'POST', body, signal);
++}
++
++export function readBackgroundJob(job: BackgroundJob, signal?: AbortSignal): Promise<BackgroundStatus> {
++  return request(job, 'GET', undefined, signal);
++}
++
++function allowedComputerInput(state: GameState, cpu: TeamId, input: ActionInput): boolean {
++  switch (input.kind) {
++    case 'playerAction':
++    case 'activateSquig':
++    case 'forgo':
++      return state.players.some(p => p.id === input.playerId && p.team === cpu);
++    case 'wizard':
++    case 'throwARock':
++      return input.team === cpu;
++    case 'endCharge':
++      return state.match?.pendingPhase?.type === 'charge' && state.match.pendingPhase.team === cpu;
++    case 'endTurn':
++    case 'endActivation':
++      return state.turn.active === cpu || state.match?.pendingPhase?.type === 'charge' && state.match.pendingPhase.team === cpu;
++    default:
++      return false;
++  }
++}
++
++export async function replayBackgroundJob(game: GameState, job: BackgroundJob, reply: BackgroundStatus): Promise<BackgroundReplay | null> {
++  if (!validJob(job) || !reply.ok || !matchesReply(job, reply) ||
++      (reply.status !== 'done' && reply.status !== 'partial') || !reply.commands.length ||
++      await localFingerprint(game) !== job.localHash) return null;
++  const cpu = eligibleBackgroundCoach(game);
++  if (!cpu || !game.match) return null;
++  const turn = game.teams[cpu].turn, half = game.match.half;
++  const steps: BackgroundReplay['steps'] = [];
++  let state = game;
++  const computerStillOwnsTurn = () => originalComputerTurn(state) === cpu && state.teams[cpu].turn === turn && state.match?.half === half;
++  try {
++    for (const command of reply.commands) {
++      if (!computerStillOwnsTurn() || !command || typeof command !== 'object') return null;
++      const pending = state.pending?.request;
++      let next;
++      if (command.kind === 'action' && !pending && command.input && allowedComputerInput(state, cpu, command.input)) next = E.execute(state, command.input);
++      else if (command.kind === 'decision' && pending?.id === command.requestId && pending.team === cpu) next = E.decide(state, command);
++      else return null;
++      if (next.status === 'illegal') return null;
++      steps.push({ before: state, command });
++      state = next.state;
++    }
++  } catch {
++    return null;
++  }
++  if (reply.status === 'done' && computerStillOwnsTurn()) return null;
++  return { game: state, steps };
++}
 diff --git a/src/ui/styles.css b/src/ui/styles.css
 index a07bb42..450ee89 100644
 --- a/src/ui/styles.css

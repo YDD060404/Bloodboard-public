@@ -288,6 +288,7 @@ export function takeBack(app: App, team: TeamId) {
 export function driveComputer(app: App) {
   const cs = app.st.computer;
   if (app.st.screen !== 'board' || app.st.ctx.kind !== 'match') return;
+  if (!app.lan?.active && (document.hidden || app.localComputerSuspended)) return;
   if (applyPendingChanges(app) || endTakeovers(app)) return;
   if (!computerCoaches(app).length || app.st.modal) return;
   const sp = speedOf(app);
@@ -326,7 +327,7 @@ const reportedMissing = new Set<string>();
 function startThinking(app: App) {
   const game = app.game;
   const c = coachFor(app, waitingFor(game));
-  if (!c || app.st.computer.paused || !computerToAct(app) || app.playbackActive() || app.st.modal || Object.keys(app.st.computer.changes ?? {}).length) return;
+  if (!c || document.hidden || app.localComputerSuspended || app.st.computer.paused || !computerToAct(app) || app.playbackActive() || app.st.modal || Object.keys(app.st.computer.changes ?? {}).length) return;
   const mine = ++token;
   running = true;
   app.st.computer.thinking = true;
@@ -359,7 +360,8 @@ function startThinking(app: App) {
   const sliced = () => {
     const gen = planNext(game, c.team, 'balanced', {}, { profile: c.entry.profile });
     const slice = () => {
-      if (mine !== token || app.game !== game) {
+      if (mine !== token) return;
+      if (app.game !== game) {
         running = false;
         return;
       }
@@ -376,7 +378,8 @@ function startThinking(app: App) {
     setTimeout(slice, 0);
   };
   void builtinMoveInWorker(game, c.team, c.entry.profile, () => mine !== token || app.game !== game).then((mv) => {
-    if (mine !== token || app.game !== game) {
+    if (mine !== token) return;
+    if (app.game !== game) {
       running = false;
       return;
     }

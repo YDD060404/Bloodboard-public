@@ -29,7 +29,23 @@ test('generated coach: registers as a gen-2 module with context schema, fixed pr
   assert.ok(!/sk-|api[_-]?key|Bearer sk/i.test(text.replace(/"route":"api-key"/, '')), 'no provider key');
   let reg; vm.runInNewContext(text, { bloodboard: { register: (c) => { reg = c; } } });
   assert.equal(reg.apiVersion, 2); assert.equal(reg.contextSchema, 'online-coach/1'); assert.equal(reg.id, 'online-deepseek-ds-model'); assert.equal(config.provider, 'deepseek');
-  assert.deepEqual(JSON.parse(JSON.stringify(reg.capabilities)), { playTurn: true, ruleDecisions: true, persistentContext: true, controlledSimulation: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(reg.capabilities)), { chooseSetup: true, chooseKick: true, playTurn: true, ruleDecisions: true, persistentContext: true, controlledSimulation: true });
+});
+
+test('coach confirms an offered set-up or chooses a different kick; the host receives its native phase answer', async () => {
+  const { text } = await load('codex', 'gpt-6.2-sol');
+  const seen = [];
+  const coach = instantiate(text, scripted([
+    { type: 'act', revision: 'r1', candidateId: 0, why: 'Keep the screen' },
+    { type: 'act', revision: 'r1', input: { kind: 'kickoff', kicker: 'A4', target: { x: 13, y: 3 } }, why: 'Short kick' },
+  ], seen));
+  const positions = { A4: { x: 6, y: 3 } };
+  const formation = await coach.chooseSetup({ ...OBS, team: 'A' }, { defaultPositions: positions }, services());
+  assert.deepEqual(formation.positions, positions);
+  const kick = await coach.chooseKick(OBS, { defaultAnswer: { kicker: 'A6', target: { x: 15, y: 5 } } }, services());
+  assert.deepEqual([kick.kicker, kick.target.x, kick.target.y], ['A4', 13, 3]);
+  assert.equal(kick.trace.provider, 'codex');
+  assert.equal(JSON.parse(seen[0].messages[0].content).phaseRequest.kind, 'setupTeam');
 });
 
 test('coach: engine query then numeric candidate; context and trace carry provider/model/latency; one TOTAL budget', async () => {

@@ -23,6 +23,10 @@ export const zeroClock = (): MatchClock => ({ totalMs: 0, A: 0, B: 0 });
 const MAX_STEP_MS = 2000;
 let lastTick = 0;
 
+export function resetClockSample(): void {
+  lastTick = performance.now();
+}
+
 function isMatchBoard(app: App): boolean {
   return app.st.ctx.kind === 'match' && !!app.game.match;
 }
@@ -30,7 +34,8 @@ function isMatchBoard(app: App): boolean {
 /** Match time runs: a match is open on the board, not paused, before full time. */
 export function clockRunning(app: App): boolean {
   const g = app.game;
-  return app.st.screen === 'board' && isMatchBoard(app) && g.phase !== 'fullTime' && !app.st.computer.paused;
+  return app.st.screen === 'board' && isMatchBoard(app) && g.phase !== 'fullTime' && !app.st.computer.paused &&
+    (!!app.lan?.active || !document.hidden && !app.localComputerSuspended);
 }
 
 /** The side whose time is running now (null: nobody has to act — pre-game, between Drives). */

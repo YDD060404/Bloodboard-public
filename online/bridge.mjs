@@ -101,10 +101,10 @@ export function createBridge({ providers, instructions, capability, pairingCode,
           if (req.method === 'POST') { const r = await p.setKey(body?.key); return send(200, { stored: true, persisted: !!r.persisted }); }
           if (req.method === 'DELETE') { await p.clearKey(); return send(200, { removed: true }); }
         }
-        if (p.id === 'luna' && req.method === 'POST') {
-          if (action === 'signin') { abortProvider('luna', 'sign_in'); return send(200, await p.startSignIn({ newProfile: !!body?.newProfile, reconsent: !!body?.reconsent })); }
+        if (req.method === 'POST' && (p.id === 'luna' || p.id === 'codex')) {
+          if (action === 'signin') { abortProvider(p.id, 'sign_in'); return send(200, await p.startSignIn({ newProfile: !!body?.newProfile, reconsent: !!body?.reconsent })); }
           if (action === 'cancel-signin') { await p.cancelSignIn(); return send(200, { cancelled: true }); }
-          if (action === 'signout') { abortProvider('luna', 'sign_out'); await p.signOut(); return send(200, { signedOut: true }); }
+          if (action === 'signout' && p.signOut) { abortProvider(p.id, 'sign_out'); await p.signOut(); return send(200, { signedOut: true }); }
         }
         return send(404, { error: 'not_found' });
       }
@@ -227,16 +227,18 @@ async function main(argv) {
     const { createSecretStore, keychainEncryption } = await import('./store.mjs');
     const { createDeepSeekProvider } = await import('./providers/deepseek.mjs');
     const { createLunaProvider } = await import('./providers/luna.mjs');
+    const { createCodexProvider } = await import('./providers/codex.mjs');
     const secrets = createSecretStore({ dir: join(dir, 'private') });
     const encryption = keychainEncryption();
     const providers = [
+      createCodexProvider(),
       createDeepSeekProvider({ secrets }),
       createLunaProvider({
         loadRuntime: () => import('./vendor/siwc-local/runtime.mjs'), encryption, storageDir: join(dir, 'private'),
         openBrowser: async (u) => { if (process.platform === 'darwin') { const { spawn } = await import('node:child_process'); spawn('open', [u], { stdio: 'ignore', detached: true }).unref(); } },
       }),
     ];
-    const instructions = await readFile(new URL('instructions.txt', here), 'utf8');
+    const instructions = (await Promise.all(['instructions.txt', 'sevens-tactics.zh-CN.md'].map(name => readFile(new URL(name, here), 'utf8')))).join('\n\n');
     const capability = await loadOrCreateCapability(join(dir, 'private'));
     const pairingCode = String(randomInt(0, 100_000_000)).padStart(8, '0');
     await mkdir(join(dir, 'logs'), { recursive: true });

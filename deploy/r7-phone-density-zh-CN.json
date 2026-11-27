@@ -11,5 +11,14 @@
   "Log": "日志",
   "success": "成功",
   "failure": "失败",
-  "Follow screen rotation": "跟随屏幕旋转"
+  "Follow screen rotation": "跟随屏幕旋转",
+  "Let the server run the standard computer while away": "切出后让服务器代跑标准电脑",
+  "The server cannot run a computer turn in the background right now.": "服务器暂时无法在后台代跑电脑回合。",
+  "Recovered {0} computer steps from the server.": "已从服务器恢复 {0} 步电脑操作。",
+  "Could not save this match for automatic recovery. Use File to save or export it.": "无法保存这场对局的恢复点。请通过「文件」保存或导出。",
+  "Using the ChatGPT account signed into Codex on this Mac.": "正在使用这台 Mac 上登录 Codex 的 ChatGPT 账号。",
+  "Sign into Codex with your ChatGPT account.": "使用你的 ChatGPT 账号登录 Codex。",
+  "Finish signing into Codex in the browser.": "请在打开的浏览器中完成 ChatGPT 登录。",
+  "Waiting for ChatGPT sign-in": "等待完成 ChatGPT 登录",
+  "Choose an account and model, then install it for use in matches and Match Lab. Newly installed coaches can set formations, place kicks, choose actions and answer rule decisions. The match reports any fallback.": "选好账号和模型并安装，就能在比赛和对局实验室中选它执教。新安装的教练可以布阵、指定开球落点、选择行动和处理规则分支。发生内置教练接管时，比赛会记录原因。"
 }

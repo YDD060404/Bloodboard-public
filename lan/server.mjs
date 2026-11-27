@@ -16,6 +16,7 @@ import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROTOCOL, Room, newCode } from './room.mjs';
 import { fileStore, storeFromEnv } from './store.mjs';
+import { createSoloAi, SOLO_BODY_LIMIT } from './solo-ai.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.map': 'application/json' };
@@ -100,6 +101,7 @@ export async function createServer(opts = {}) {
   }
   const bootedAt = new Date().toISOString();
   const webDir = opts.webDir ? resolve(opts.webDir) : null;
+  const soloAi = opts.soloAi ? createSoloAi(opts.soloAi) : null;
   const sockets = new Set();
   const mode = opts.mode === 'internet' ? 'internet' : 'lan';
   const tls = opts.tls && opts.tls.key && opts.tls.cert ? opts.tls : null;
@@ -193,6 +195,14 @@ export async function createServer(opts = {}) {
       res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer');
       if (tls) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
       const ip = clientIp(req);
+      if (url.pathname === '/api/solo-ai') {
+        if (!sameOrigin(req) || req.headers['sec-fetch-site'] === 'cross-site') return send(res, 403, { ok: false, code: 'origin' });
+        if (!soloAi) return send(res, 404, { ok: false, code: 'unavailable' });
+        if (req.method !== 'POST' && req.method !== 'GET') return send(res, 405, { ok: false, code: 'method_not_allowed' }, { Allow: 'GET, POST' });
+        const payload = req.method === 'POST' ? await readBody(req, SOLO_BODY_LIMIT) : undefined;
+        const result = soloAi.handle(req.method, req.headers.authorization, ip, payload);
+        return send(res, result.status, result.body);
+      }
       if (url.pathname.startsWith('/api/') && url.pathname !== '/api/ping') {
         if (expired) return send(res, 410, { ok: false, code: 'expired', message: 'This room expired after a long idle period. Ask the host to resume it from its journal.' });
         if (url.pathname !== '/api/events' && over(hits, ip, perMinute)) return send(res, 429, { ok: false, code: 'rate_limited', message: 'Too many requests from this address. Wait a minute.' }, { 'Retry-After': '60' });
@@ -305,7 +315,7 @@ export async function createServer(opts = {}) {
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
 
   const listen = (port = opts.port ?? 0, host = opts.host ?? '127.0.0.1') => new Promise((ok, no) => { server.once('error', no); server.listen(port, host, () => ok(server.address().port)); });
-  const close = () => new Promise((ok) => { if (handoverTimer) clearTimeout(handoverTimer); if (idleTimer) clearInterval(idleTimer); clearInterval(finishedTimer); for (const s of sockets) s.destroy(); server.close(() => ok()); });
+  const close = () => new Promise((ok) => { soloAi?.close(); if (handoverTimer) clearTimeout(handoverTimer); if (idleTimer) clearInterval(idleTimer); clearInterval(finishedTimer); for (const s of sockets) s.destroy(); server.close(() => ok()); });
   return { get room() { return room; }, get reopenAt() { return reopenAt(); }, server, code, listen, close, mode, secure: !!tls, get expired() { return expired; }, expireNow: () => { expired = true; for (const sk of sockets) sk.destroy(); } };
 }
 
@@ -349,7 +359,17 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   // Render keeps the former instance for 60 seconds after it routes traffic
   // here, then grants its default 30-second shutdown window.
   const handoverMs = legacyEngine ? 100_000 : 0;
-  const srv = await createServer({ legacyEngine, handoverMs, handoverGeneration: process.env.RENDER_GIT_COMMIT, ratePerMinute: process.env.BLOODBOARD_RATE_PER_MINUTE ? Number(process.env.BLOODBOARD_RATE_PER_MINUTE) : undefined, joinsPerMinute: process.env.BLOODBOARD_JOINS_PER_MINUTE ? Number(process.env.BLOODBOARD_JOINS_PER_MINUTE) : undefined, mode, tls, trustProxy: hosted || has('trust-proxy'), idleMinutes: hosted ? 0 : flag('idle-minutes') ? Number(flag('idle-minutes')) : undefined, code, store, webDir: flag('web', webDefault), journalDir: hosted ? undefined : flag('journal-dir', join(here, 'rooms')), resume: hosted ? undefined : flag('resume') });
+  const webDir = flag('web', webDefault);
+  let soloAi;
+  const profilePath = webDir && join(webDir, 'ai', 'bloodboard-balanced.json');
+  if (hosted && process.env.BLOODBOARD_SOLO_AI !== '0' && profilePath && existsSync(profilePath)) {
+    const engineUrl = new URL('./engine.mjs', import.meta.url).href;
+    const mainEngine = await import(engineUrl);
+    const builds = new Map([[mainEngine.BUILD_FINGERPRINT.rulesHash, engineUrl]]);
+    if (legacyEngine) builds.set(legacyEngine.BUILD_FINGERPRINT.rulesHash, pathToFileUrl(legacyPath));
+    soloAi = { builds, profile: JSON.parse(readFileSync(profilePath, 'utf8')) };
+  }
+  const srv = await createServer({ legacyEngine, soloAi, handoverMs, handoverGeneration: process.env.RENDER_GIT_COMMIT, ratePerMinute: process.env.BLOODBOARD_RATE_PER_MINUTE ? Number(process.env.BLOODBOARD_RATE_PER_MINUTE) : undefined, joinsPerMinute: process.env.BLOODBOARD_JOINS_PER_MINUTE ? Number(process.env.BLOODBOARD_JOINS_PER_MINUTE) : undefined, mode, tls, trustProxy: hosted || has('trust-proxy'), idleMinutes: hosted ? 0 : flag('idle-minutes') ? Number(flag('idle-minutes')) : undefined, code, store, webDir, journalDir: hosted ? undefined : flag('journal-dir', join(here, 'rooms')), resume: hosted ? undefined : flag('resume') });
   const port = await srv.listen(Number(flag('port', process.env.PORT ?? '8787')), host);
   const scheme = tls ? 'https' : 'http';
   const addrs = loopback ? [{ name: 'loopback', address: host === '::1' ? '[::1]' : '127.0.0.1' }] : lanAddresses();

@@ -100,6 +100,16 @@ export interface Playback {
   animFrom?: number;
 }
 
+/** Display/edit state alongside the regular position file in a browser checkpoint. */
+export type MatchResumeState = Pick<AppState, 'selected' | 'draft' | 'draftHistory' | 'stage' | 'followUp' | 'pauseDice' |
+  'setupDraft' | 'kickDraft' | 'wizardDraft' | 'playback' | 'lastExecutedLogId' | 'dirty'> & {
+  paused: boolean;
+  background: boolean;
+  actionBy: Playback['by'];
+  undo: AppState['history'][number] | null;
+};
+type BoardResume = { state: MatchResumeState; coachContext?: NonNullable<SaveFile['meta']>['coachContext'] };
+
 /** A player set-up being arranged before it is confirmed (match set-up, Solid Defence, Quick Snap, Swarming). */
 export interface SetupDraft {
   kind: 'setup' | 'solidDefence' | 'quickSnap' | 'swarming' | 'dwarfenWisdom';
@@ -192,6 +202,7 @@ export interface ComputerUI {
   progress?: ThinkingProgress | null;
   /** Stopped by the human (Pause); resumes with Resume. */
   paused: boolean;
+  background: boolean;
   /** No pauses between the computer's actions and dice. */
   fast: boolean;
   /** V5.5: how fast the computer acts and rolls (also for watched computer v computer matches). */
@@ -319,6 +330,8 @@ export class App {
   training: import('./trainingui').TrainingSession | null = null;
   /** V7-05/12: the network match this client takes part in (null = a local game). */
   lan: import('./lanclient').LanSession | null = null;
+  /** A local checkpoint or its delegated CPU work is being recovered. */
+  localComputerSuspended = false;
   private listeners: Listener[] = [];
   private planSeq = 0;
   private stopWorkerPlan?: () => void;
@@ -384,7 +397,7 @@ export class App {
       kickDraft: null,
       wizardDraft: null,
       lesson: freshLesson(),
-      computer: { thinking: false, paused: false, fast: prefs.computerFast ?? false, speed: prefs.computerSpeed ?? (prefs.computerFast ? 'fast' : 'normal'), explain: prefs.computerExplain ?? true, records: [], advisor: null, advisorAi: prefs.advisorAi, changes: {} },
+      computer: { thinking: false, paused: false, background: false, fast: prefs.computerFast ?? false, speed: prefs.computerSpeed ?? (prefs.computerFast ? 'fast' : 'normal'), explain: prefs.computerExplain ?? true, records: [], advisor: null, advisorAi: prefs.advisorAi, changes: {} },
       teamKind: 'league',
       teamFormat: 'standard',
       teamEdit: null,
@@ -502,7 +515,7 @@ export class App {
   // -------------------------------------------------------------------------
 
   /** Open the board with a new game and context (clears plan, history and playback). */
-  openBoard(game: GameState, ctx: BoardCtx, opts: { docName?: string | null; saveFile?: string | null; matchId?: string | null; initial?: GameState | null; keepDirty?: boolean } = {}) {
+  openBoard(game: GameState, ctx: BoardCtx, opts: { docName?: string | null; saveFile?: string | null; matchId?: string | null; initial?: GameState | null; keepDirty?: boolean; resume?: BoardResume } = {}) {
     stopReplayTimer(this.st.replay);
     this.st.screen = 'board';
     this.st.replay = null;
@@ -532,22 +545,23 @@ export class App {
     this.st.playback = null;
     this.st.replayQueue = [];
     this.st.lastExecutedLogId = null;
+    this.avatarPending = null;
     this.st.expandedLog = new Set();
     this.st.setupDraft = null;
     this.st.kickDraft = null;
     this.st.wizardDraft = null;
     this.st.lesson = freshLesson();
     interruptComputer(this);
-    this.st.computer = { ...this.st.computer, thinking: false, paused: false, records: [], advisor: null, changes: {} };
+    this.st.computer = { ...this.st.computer, thinking: false, paused: false, background: false, records: [], advisor: null, changes: {} };
     tickClock(this);
     loadClock(this, game);
-    this.replaceGame(game, { docName: opts.docName ?? null, keepDirty: opts.keepDirty });
+    this.replaceGame(game, { docName: opts.docName ?? null, keepDirty: opts.keepDirty, resume: opts.resume });
   }
 
   /** V5.8: host-managed coach context of the open match (shared contract: src/platform/hostext.ts). Invalidated by replaceGame: new match, loading, undo. */
   readonly coachStore = new CoachContextStore();
 
-  replaceGame(game: GameState, opts: { docName?: string | null; keepDirty?: boolean; context?: { reason: 'undo'; logLength: number } | { reason: ContextResetCode } } = {}) {
+  replaceGame(game: GameState, opts: { docName?: string | null; keepDirty?: boolean; context?: { reason: 'undo'; logLength: number } | { reason: ContextResetCode }; resume?: BoardResume } = {}) {
     this.invalidatePreview();
     if (opts.context && opts.context.reason === 'undo' && 'logLength' in opts.context) this.coachStore.rewind(opts.context.logLength);
     else this.coachStore.invalidate({ code: opts.context && opts.context.reason !== 'undo' ? opts.context.reason : 'replace' });
@@ -564,7 +578,41 @@ export class App {
     this.st.computer.advisor = null;
     if (opts.docName !== undefined) this.st.docName = opts.docName;
     this.st.dirty = !!opts.keepDirty;
+    if (opts.resume) {
+      const { selected, draft, draftHistory, stage, followUp, pauseDice, setupDraft, kickDraft, wizardDraft, lastExecutedLogId, dirty,
+        paused, background, actionBy, undo, playback } = opts.resume.state;
+      Object.assign(this.st, { selected, draft, draftHistory, stage, followUp, pauseDice, setupDraft, kickDraft, wizardDraft, lastExecutedLogId, dirty });
+      this.st.playback = playback ? { ...playback, seq: ++this.playSeq, animFrom: playback.shown } : null;
+      this.st.computer.paused = paused;
+      this.st.computer.background = background === true;
+      this.actionBy = actionBy;
+      if (undo) this.st.history = [undo];
+      this.restoreCoachContext(opts.resume.coachContext);
+      if (this.st.draft && !game.pending && !this.playbackActive() && this.draftInput()) return this.recomputePlan();
+    }
     this.emit();
+  }
+
+  captureMatchResume(): MatchResumeState {
+    const { selected, draft, draftHistory, stage, followUp, pauseDice, setupDraft, kickDraft, wizardDraft, playback, lastExecutedLogId, dirty } = this.st;
+    return { selected, draft, draftHistory, stage, followUp, pauseDice, setupDraft, kickDraft, wizardDraft, playback, lastExecutedLogId, dirty,
+      paused: this.st.computer.paused, background: this.st.computer.background, actionBy: this.actionBy, undo: this.st.history[this.undoTarget()] ?? null };
+  }
+
+  /** Adopt locally re-verified server commands as a single checkpoint. */
+  applyBackgroundMatch(game: GameState, computerStartedAction: boolean) {
+    if (computerStartedAction) this.actionBy = 'computer';
+    this.avatarPending = null;
+    this.st.playback = null;
+    this.st.draftHistory = [];
+    this.st.lastExecutedLogId = game.log[game.log.length - 1]?.id ?? null;
+    this.replaceGame(game, { keepDirty: true });
+  }
+
+  restoreCoachContext(context: NonNullable<SaveFile['meta']>['coachContext']) {
+    const ids: Partial<Record<TeamId, { coachId: string; coachVersion?: string; schema?: string }>> = {};
+    for (const c of computerCoaches(this)) ids[c.team] = { coachId: c.entry.id, coachVersion: c.entry.version, schema: c.entry.contextSchema };
+    this.st.contextRestore = this.coachStore.restore(context as never, ids, this.game.log.length);
   }
 
   get game(): GameState {
@@ -1194,9 +1242,7 @@ App.prototype.openLoaded = function (this: App, state: GameState, name: string, 
   if (state.match) {
     this.openBoard(state, { kind: 'match', matchKind: state.match.kind }, { docName: name, saveFile: saveFile ?? null, matchId: save?.meta?.matchId ?? E.legacyMatchId(state), initial: (save?.meta?.initial as GameState | undefined) ?? null });
     // V6: a saved coach context comes back only for the same coach, version and context schema (else a structured reason, never silently used).
-    const ids: Partial<Record<TeamId, { coachId: string; coachVersion?: string; schema?: string }>> = {};
-    for (const c of computerCoaches(this)) ids[c.team] = { coachId: c.entry.id, coachVersion: c.entry.version, schema: c.entry.contextSchema };
-    this.st.contextRestore = this.coachStore.restore(save?.meta?.coachContext as never, ids, state.log.length);
+    this.restoreCoachContext(save?.meta?.coachContext);
   }
   else this.openBoard(state, { kind: 'practice', name, start: E.cloneState(state) }, { docName: name, saveFile });
 };

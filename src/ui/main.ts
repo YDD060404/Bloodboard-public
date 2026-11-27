@@ -30,6 +30,8 @@ import { exportCurrentHistory } from './historyio';
 import { installDropImport } from './dropimport';
 import { openAuthor, openTraining, trainingActive, trainingCard } from './trainingui';
 import { openLan, restoreLan } from './lanclient';
+import { installMatchRecovery, isBrowserLocalMatch, toggleSoloBackground } from './resume';
+import { supportsBackgroundMatch } from './solo-background';
 
 declare global {
   interface Window {
@@ -93,9 +95,8 @@ export function boot(root: HTMLElement): App {
   (window as unknown as { bloodboardCoaches: () => unknown }).bloodboardCoaches = () => loadedCoachReport();
   (window as unknown as { bloodboardOpenPractice: (i?: number) => void }).bloodboardOpenPractice = (i = 0) => openPractice(app, i);
   void loadProgress(app);
-  void restoreLan(app);
   // V5.5: the AI folder (profiles and strategy modules) and the remembered set-up (Mac app: Settings/setup.json).
-  void loadAIFolder(app);
+  const aiLoaded = loadAIFolder(app);
   void loadEngineSettings().then(() => app.emit());
   void syncSetup(() => app.emit());
   setTopCards((a) => [renderMatchPanel(a), trainingCard(a), practiceCard(a), currentTutorial(a) ? renderTutorialCard(a) : null]);
@@ -283,6 +284,11 @@ export function boot(root: HTMLElement): App {
     menu.appendChild(h('button', { class: `btn small ${st.pitchOrientation === 'vertical' ? 'on' : ''}`, id: 'pitch-orientation-toggle', 'aria-pressed': st.pitchOrientation === 'vertical' ? 'true' : 'false', title: 'Switch between horizontal and vertical pitch views', onclick: () => app.setPitchOrientation(st.pitchOrientation === 'vertical' ? 'horizontal' : 'vertical') }, st.pitchOrientation === 'vertical' ? 'Horizontal pitch' : 'Vertical pitch'));
     if (compactBoard.matches && app.pitchOrientationLocked)
       menu.appendChild(h('button', { class: 'btn small', id: 'pitch-orientation-auto', onclick: () => app.followScreenPitchOrientation() }, 'Follow screen rotation'));
+    if (isBrowserLocalMatch(app) && (st.computer.background || supportsBackgroundMatch(app.game))) {
+      const enabled = st.computer.background;
+      menu.appendChild(h('button', { class: `btn small ${enabled ? 'on' : ''}`, id: 'solo-background-toggle',
+        'aria-pressed': String(enabled), onclick: () => void toggleSoloBackground(app) }, 'Let the server run the standard computer while away'));
+    }
     menu.appendChild(h('button', { class: 'btn small ghost', onclick: () => app.set({ modal: { kind: 'help' } }) }, 'Help'));
     const ground = h('select', { id: 'arena-select', 'aria-label': 'Pitch theme', title: 'Pitch theme',
       onchange: (event: Event) => { st.arena = arenaChoice((event.target as HTMLSelectElement).value); app.savePrefs(); app.emit(); } },
@@ -1159,9 +1165,11 @@ export function boot(root: HTMLElement): App {
 
   app.onChange(render);
   initPitchInput();
+  const restoreMatch = installMatchRecovery(app);
   // The computer opponent acts after a render when it is its turn to.
   app.onChange(() => driveComputer(app));
   render();
+  void Promise.allSettled([restoreLan(app), aiLoaded]).then(restoreMatch);
   void openPractice;
   return app;
 }

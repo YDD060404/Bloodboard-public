@@ -143,6 +143,7 @@ function providerCard(app: App, p: ProviderStatus): HTMLElement {
   const models = oc.models[p.id] ?? [];
   const ready = p.id === 'deepseek' ? !!p.configured : !!p.connected;
   const status = p.unavailable ? `Unavailable: ${p.unavailable.message}`
+    : p.id === 'codex' ? (ready ? 'Using the ChatGPT account signed into Codex on this Mac.' : 'Sign into Codex with your ChatGPT account.')
     : p.id === 'deepseek'
       ? (p.configured ? `Key stored (${p.keyStorage === 'keychain' ? 'macOS Keychain' : p.keyStorage === 'environment' ? 'environment variable' : 'this session only — not saved'}). ${p.lastCheck ? (p.lastCheck.ok ? 'Last connection check: OK.' : `Last check failed: ${p.lastCheck.error?.message ?? 'error'}`) : 'Not checked yet.'}` : 'No API key yet.')
       : p.session ? (p.session.state === 'connected' && p.session.sharing ? `Signed in${p.session.identityLabel ? ` as ${p.session.identityLabel}` : ''}. Subscription route; no API key.` : p.session.state === 'connected' ? 'Signed in, but token sharing is off in the ChatGPT account settings.' : p.session.state === 'reauth_required' ? 'Sign-in expired. Sign in again.' : 'Not signed in.') : 'Not signed in.';
@@ -151,6 +152,7 @@ function providerCard(app: App, p: ProviderStatus): HTMLElement {
       h('input', { type: 'password', id: 'oc-deepseek-key', autocomplete: 'off', spellcheck: 'false', placeholder: 'DeepSeek API key', style: 'flex:1', value: oc.keyDraft, oninput: (e: Event) => { oc.keyDraft = (e.target as HTMLInputElement).value; } }),
       h('button', { class: 'btn small primary', id: 'oc-deepseek-save', disabled: !!oc.busy, onclick: act(app, 'Saving key…', async () => { const k = oc.keyDraft; oc.keyDraft = ''; await call('/providers/deepseek/key', 'POST', { key: k }); oc.notice = 'Key saved. It is held by the bridge, not by this page.'; }) }, 'Save key'),
       p.configured ? h('button', { class: 'btn small ghost', id: 'oc-deepseek-remove', onclick: act(app, 'Removing key…', async () => { await call('/providers/deepseek/key', 'DELETE'); oc.models.deepseek = []; }) }, 'Remove key') : null)
+    : p.id === 'codex' ? (ready ? null : h('button', { class: 'btn small primary', id: 'oc-codex-signin', disabled: !!p.unavailable || p.signIn?.state === 'pending', onclick: act(app, 'Starting sign-in…', async () => { await call('/providers/codex/signin', 'POST', {}); oc.notice = 'Finish signing into Codex in the browser.'; }) }, p.signIn?.state === 'pending' ? 'Waiting for ChatGPT sign-in' : 'Sign in with ChatGPT'))
     : h('div', { class: 'btnrow', style: 'margin:6px 0' },
       p.session?.state === 'connected' && p.session.sharing
         ? h('button', { class: 'btn small ghost', id: 'oc-luna-signout', onclick: act(app, 'Signing out…', async () => { await call('/providers/luna/signout', 'POST', {}); oc.models.luna = []; }) }, 'Sign out')
@@ -177,7 +179,7 @@ function providerCard(app: App, p: ProviderStatus): HTMLElement {
 export function onlineCoachesModal(app: App): HTMLElement {
   const paired = !!oc.pairing;
   const body: Array<HTMLElement | null> = [
-    h('p', { class: 'muted small' }, 'Online coaches run through a small program on this computer (the online-coach bridge). It holds your DeepSeek key or ChatGPT sign-in; this page and Match Lab never see them. Online coaches decide actions and rule choices; set-up and kick-off use the built-in coach, and any failure is shown and recorded as a fallback.'),
+    h('p', { class: 'muted small' }, 'Choose an account and model, then install it for use in matches and Match Lab. Newly installed coaches can set formations, place kicks, choose actions and answer rule decisions. The match reports any fallback.'),
     oc.error ? h('div', { class: 'notice error', id: 'oc-error' }, oc.error) : null,
     oc.notice ? h('div', { class: 'notice', id: 'oc-notice' }, oc.notice) : null,
     oc.busy ? h('div', { class: 'muted small' }, oc.busy) : null,
@@ -203,7 +205,7 @@ export function onlineCoachesModal(app: App): HTMLElement {
     body.push(h('div', { class: 'btnrow' }, h('button', { class: 'btn small ghost', id: 'oc-unpair', onclick: () => { savePairing(null); oc.providers = []; app.emit(); } }, 'Forget pairing')));
   }
   body.push(h('div', { class: 'btnrow' }, h('button', { class: 'btn', id: 'oc-close', onclick: () => app.set({ modal: null }) }, 'Close')));
-  return shell(app, 'Online coaches — DeepSeek and ChatGPT Luna', body, true);
+  return shell(app, 'Online coaches', body, true);
 }
 
 /** Test hook (UI flows): the panel's state without credentials. */
