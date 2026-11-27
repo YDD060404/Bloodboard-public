@@ -1,9 +1,12 @@
+import { resolveArena } from './arena-theme';
 import { applyAnimations, inAir } from './animate';
 import type { App, Draft } from './app';
 import { clear, h, s } from './dom';
 import { dragging } from './drag';
 import { computerCoaches } from './computer';
 import { E, type Coord, type DecisionRequest, type GameState, type Player } from './engine-global';
+import { playerArt, playerKitColors, playerKitDefinitions, playerUsesBakedFootball } from './player-art';
+import { arenaDefinitions, arenaSurface, ballIcon } from './pitch-art';
 
 /** The local human keeps the same bottom half throughout an opponent's turn. */
 export function homeTeamForView(app: App): 'A' | 'B' {
@@ -349,7 +352,8 @@ export function renderPitch(app: App, host: HTMLElement): void {
   const homeTeam = homeTeamForView(app), counterClockwise = homeTeam === 'A';
   const [vx, vy, vw, vh] = vb.split(' ').map(Number);
   const displayVB = vertical ? (counterClockwise ? [vy, pitchWidth - vx - vw, vh, vw] : [pitchHeight - vy - vh, vx, vh, vw]).join(' ') : vb;
-  const svg = s('svg', { viewBox: displayVB, 'data-orientation': st.pitchOrientation, 'data-pitch-height': pitchHeight, 'data-pitch-width': pitchWidth, 'data-home-team': homeTeam, 'data-pitch-cols': W, 'data-pitch-rows': H, class: `pitch ${crop ? 'cropped' : ''}${sevens ? ' sevens' : ''}${vertical ? ' vertical' : ''}`, role: 'img', 'aria-label': sevens ? 'Blood Bowl Sevens pitch (20 × 11)' : 'Blood Bowl pitch' });
+  const arena = resolveArena(st.arena, g.teams.A.rosterId);
+  const svg = s('svg', { viewBox: displayVB, 'data-arena': arena, 'data-orientation': st.pitchOrientation, 'data-pitch-height': pitchHeight, 'data-pitch-width': pitchWidth, 'data-home-team': homeTeam, 'data-pitch-cols': W, 'data-pitch-rows': H, class: `pitch ${crop ? 'cropped' : ''}${sevens ? ' sevens' : ''}${vertical ? ' vertical' : ''}`, role: 'img', 'aria-label': sevens ? 'Blood Bowl Sevens pitch (20 × 11)' : 'Blood Bowl pitch' });
   const scrollable = vertical && !st.pitchFit;
   host.classList.toggle('pitch-scroll', scrollable);
   const viewKey = `${st.pitchOrientation}:${homeTeam}:${displayVB}:${scrollable ? st.pitchZoom : 'fit'}`;
@@ -359,23 +363,22 @@ export function renderPitch(app: App, host: HTMLElement): void {
     svg.style.height = `${vw * st.pitchZoom}px`;
   }
   const defs = s('defs');
-  defs.appendChild(
-    s('pattern', { id: 'ezA', width: 8, height: 8, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, s('rect', { width: 8, height: 8, fill: g.teams.A.color, opacity: 0.35 }), s('rect', { width: 4, height: 8, fill: g.teams.A.color, opacity: 0.55 })),
-  );
-  defs.appendChild(
-    s('pattern', { id: 'ezB', width: 8, height: 8, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, s('rect', { width: 8, height: 8, fill: g.teams.B.color, opacity: 0.35 }), s('rect', { width: 4, height: 8, fill: g.teams.B.color, opacity: 0.55 })),
-  );
+  const { A, B, awayKit } = playerKitColors(g.teams.A.color, g.teams.B.color, g.teams.B.accent);
+  defs.append(...playerKitDefinitions(A, B), ...arenaDefinitions(g.teams.A.color, awayKit ?? g.teams.B.color, arena));
   svg.appendChild(defs);
 
   // grass
-  const grass = s('g', { class: 'grass' });
-  for (let x = 0; x < W; x++) grass.appendChild(s('rect', { x: MARGIN + x * SQ, y: MARGIN, width: SQ, height: H * SQ, fill: x % 2 ? 'var(--grass-a)' : 'var(--grass-b)' }));
-  grass.appendChild(s('rect', { x: MARGIN, y: MARGIN, width: SQ, height: H * SQ, fill: 'url(#ezA)' }));
-  grass.appendChild(s('rect', { x: MARGIN + (W - 1) * SQ, y: MARGIN, width: SQ, height: H * SQ, fill: 'url(#ezB)' }));
+  const grass = s('g', { class: 'grass' }, ...arenaSurface(MARGIN, MARGIN, W * SQ, H * SQ, SQ));
   // Sevens (Spike! 22 p.7): No Man's Land between the two Lines of Scrimmage; one Trapdoor in a Wide Zone of each half.
   if (sevens) grass.appendChild(s('rect', { x: MARGIN + (geo.losA + 1) * SQ, y: MARGIN, width: (geo.losB - geo.losA - 1) * SQ, height: H * SQ, class: 'nml' }, s('title', {}, "No Man's Land: no player may be set up here (Sevens p.10)")));
   // Trapdoors: one in a Wide Zone of each half (p.23; Sevens p.7) — they matter with the Treacherous Trapdoor Prayer to Nuffle (p.143).
-  for (const t of sevens ? [{ x: 5, y: 1 }, { x: 14, y: 9 }] : [{ x: 6, y: 1 }, { x: 19, y: 13 }]) grass.appendChild(s('rect', { x: MARGIN + t.x * SQ + 7, y: MARGIN + t.y * SQ + 7, width: SQ - 14, height: SQ - 14, rx: 2, class: 'trapdoor' }, s('title', {}, 'Trapdoor (p.23): it only matters with the Treacherous Trapdoor Prayer to Nuffle (p.143) — then a player entering it falls through on a 1')));
+  for (const t of sevens ? [{ x: 5, y: 1 }, { x: 14, y: 9 }] : [{ x: 6, y: 1 }, { x: 19, y: 13 }]) {
+    grass.appendChild(s('g', { transform: `translate(${cx(t.x)} ${cy(t.y)})` },
+      s('rect', { x: -10, y: -9, width: 20, height: 18, rx: 1, class: 'trapdoor' }),
+      s('path', { class: 'trapdoor-grate', d: 'M-7-6h14v1H-7z M-7 5h14v1H-7z M-5-5h1V5h-1z M-1-5h2V5h-2z M4-5h1V5H4z' }),
+      s('title', {}, 'Trapdoor (p.23): it only matters with the Treacherous Trapdoor Prayer to Nuffle (p.143) — then a player entering it falls through on a 1'),
+    ));
+  }
   svg.appendChild(grass);
 
   // overlays below the grid
@@ -558,7 +561,7 @@ export function renderPitch(app: App, host: HTMLElement): void {
   // players
   for (const p of g.players) {
     if (p.location !== 'pitch' || !p.pos) continue;
-    top.appendChild(playerGlyph(app, p, g));
+    top.appendChild(playerGlyph(app, p, g, awayKit, counterClockwise));
   }
   if (airBall) top.appendChild(airBall);
 
@@ -673,38 +676,40 @@ export function renderPitch(app: App, host: HTMLElement): void {
   applyAnimations(app, svg as unknown as SVGSVGElement, { sq: SQ, margin: MARGIN });
 }
 
-function ballIcon(x: number, y: number, r: number, cls: string): SVGGElement {
-  return s(
-    'g',
-    { class: `ball ${cls}`, transform: `translate(${x},${y}) rotate(-30)` },
-    s('ellipse', { cx: 0, cy: 0, rx: r, ry: r * 0.62, class: 'ballbody' }),
-    s('line', { x1: -r * 0.45, y1: 0, x2: r * 0.45, y2: 0, class: 'balllace' }),
-    s('line', { x1: -r * 0.2, y1: -2.2, x2: -r * 0.2, y2: 2.2, class: 'balllace' }),
-    s('line', { x1: 0, y1: -2.2, x2: 0, y2: 2.2, class: 'balllace' }),
-    s('line', { x1: r * 0.2, y1: -2.2, x2: r * 0.2, y2: 2.2, class: 'balllace' }),
-  );
-}
-
-function playerGlyph(app: App, p: Player, g: GameState): SVGGElement {
+function playerGlyph(app: App, p: Player, g: GameState, awayKit: string | null, counterClockwise: boolean): SVGGElement {
   const st = app.st;
   const x = cx((p.pos as Coord).x);
   const y = cy((p.pos as Coord).y);
   const team = g.teams[p.team];
+  const diagramName = /^[XY]\d+$/.test(p.name);
+  const art = !diagramName;
   const act = g.turn.activation;
   const isActing = act?.playerId === p.id;
   const dim = st.view === 'play' && g.phase === 'play' && p.team === g.turn.active && p.activated && !isActing;
-  const cls = ['player', p.stance, p.distracted ? 'distracted' : '', dim ? 'done' : '', st.selected === p.id ? 'selected' : '', isActing ? 'acting' : ''].join(' ');
+  const cls = ['player', art ? 'illustrated' : '', p.stance, p.distracted ? 'distracted' : '', dim ? 'done' : '', st.selected === p.id ? 'selected' : '', isActing ? 'acting' : ''].join(' ');
   const grp = s('g', { class: cls, transform: `translate(${x},${y})`, 'data-player': p.id });
   const skills = p.skills.map((k) => E.skillName(k)).join(', ');
   grp.appendChild(s('title', {}, `#${p.number} ${p.position} (${team.name})\nMA ${p.ma} ST ${p.st} AG ${p.ag}+ PA ${p.pa === null ? '-' : p.pa + '+'} AV ${p.av}+\n${skills || 'No skills'}\n${p.stance}${p.distracted ? ', Distracted' : ''}${p.activated ? ', activated' : ''}`));
-  if (st.selected === p.id) grp.appendChild(s('circle', { r: 16.5, class: 'selring' }));
   const down = p.stance !== 'standing';
-  grp.appendChild(s('circle', { r: down ? 11.5 : 13.5, fill: team.color, stroke: team.accent, 'stroke-width': 2.2, class: 'body' }));
-  if (down) grp.appendChild(s('circle', { r: 14.5, class: p.stance === 'prone' ? 'ring-prone' : 'ring-stunned' }));
-  if (p.distracted) grp.appendChild(s('circle', { r: 15, class: 'ring-distracted' }));
-  grp.appendChild(s('text', { y: 4.5, 'text-anchor': 'middle', class: 'num', fill: team.accent }, String(p.number)));
-  const diagramName = /^[XY]\d+$/.test(p.name);
-  grp.appendChild(s('text', { y: 16.2, 'text-anchor': 'middle', class: diagramName ? 'pos wbname' : 'pos' }, diagramName ? p.name : p.star ? starAbbrev(p.position) : abbrev(p.position)));
+  if (art && (st.selected === p.id || isActing)) {
+    grp.appendChild(s('path', { class: 'player-focus', d: 'M-16-8v-8h8 M8-16h8v8 M16 8v8H8 M-8 16h-8V8' }));
+  } else if (st.selected === p.id) {
+    grp.appendChild(s('circle', { r: 16.5, class: 'selring' }));
+  }
+  if (art) {
+    grp.appendChild(s('ellipse', { cx: 0, cy: down ? 3 : 9, rx: down ? 13 : 11, ry: down ? 5 : 3.5, class: 'player-shadow', 'aria-hidden': true }));
+    grp.appendChild(playerArt(p, g, app, counterClockwise));
+    const numberWidth = p.number >= 10 ? 13 : 9.5;
+    const alternate = p.team === 'B' ? awayKit : null;
+    grp.appendChild(s('rect', { x: -16, y: 8, width: numberWidth, height: 8, rx: 1.5, fill: alternate ?? team.color, stroke: alternate ? '#171c23' : team.accent, class: 'jersey-number' }));
+    grp.appendChild(s('text', { x: -16 + numberWidth / 2, y: 14.6, 'text-anchor': 'middle', class: 'num' }, String(p.number)));
+  } else {
+    grp.appendChild(s('circle', { r: down ? 11.5 : 13.5, fill: team.color, stroke: team.accent, 'stroke-width': 2.2, class: 'body' }));
+    if (down) grp.appendChild(s('circle', { r: 14.5, class: p.stance === 'prone' ? 'ring-prone' : 'ring-stunned' }));
+    if (p.distracted) grp.appendChild(s('circle', { r: 15, class: 'ring-distracted' }));
+    grp.appendChild(s('text', { x: 0, y: 4.5, 'text-anchor': 'middle', class: 'num', fill: team.accent }, String(p.number)));
+  }
+  grp.appendChild(s('text', { x: art ? 15.5 : 0, y: art ? 14.8 : 16.2, 'text-anchor': art ? 'end' : 'middle', class: diagramName ? 'pos wbname' : 'pos' }, diagramName ? p.name : p.star ? starAbbrev(p.position) : abbrev(p.position)));
   if (diagramName && p.skills.some((k) => k.id === 'guard')) {
     grp.appendChild(s('circle', { cx: 11, cy: -11, r: 6, class: 'badge badge-guard' }));
     grp.appendChild(s('text', { x: 11, y: -8.5, 'text-anchor': 'middle', class: 'badgetxt' }, 'G'));
@@ -714,7 +719,10 @@ function playerGlyph(app: App, p: Player, g: GameState): SVGGElement {
     grp.appendChild(s('circle', { cx: -11, cy: -11, r: 6, class: `badge badge-${badge}` }));
     grp.appendChild(s('text', { x: -11, y: -8.5, 'text-anchor': 'middle', class: 'badgetxt' }, badge));
   }
-  if (g.ball.kind === 'held' && g.ball.playerId === p.id) grp.appendChild(ballIcon(10, -10, 7, 'held'));
+  if (g.ball.kind === 'held' && g.ball.playerId === p.id) {
+    const baked = playerUsesBakedFootball(p, g);
+    grp.appendChild(baked ? ballIcon(12, -13, 4.5, 'held') : ballIcon(10, -10, 7, 'held'));
+  }
   const unsupported = p.skills.some((k) => E.SKILL_BY_ID[k.id]?.support === 'unsupported');
   if (unsupported) {
     grp.appendChild(s('circle', { cx: 11, cy: 11, r: 5, class: 'badge badge-warn' }));

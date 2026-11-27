@@ -1,3 +1,4 @@
+import { skillArtIcon, skillSelectPreview } from './skill-art';
 /**
  * V4 League play: the post-game Star Player Points table and MVP roll
  * (p.96) on the full-time card, and the "Advance" dialog of the team editor
@@ -239,19 +240,23 @@ function skillOption(id: string) {
 function skillPicker(ap: { skills: Array<{ id: string }> }, cats: SkillCat[], label: string, take: (cat: SkillCat, id: string) => void, id: string): HTMLElement {
   let catSel: HTMLSelectElement;
   let skillSel: HTMLSelectElement;
+  let preview: HTMLElement | undefined;
   const fill = () => {
     const cat = catSel.value as SkillCat;
     skillSel.replaceChildren(...E.eligibleSkills(ap, cat).map(skillOption));
+    if (preview) preview.replaceChildren(...[skillArtIcon(skillSel.value)].filter((icon): icon is HTMLElement => icon !== null));
   };
   const usable = cats.filter((c) => E.eligibleSkills(ap, c).length);
   catSel = h('select', { class: 'small', onchange: fill }, usable.map((c) => h('option', { value: c }, E.CAT_NAME[c]))) as HTMLSelectElement;
   skillSel = h('select', { class: 'small', id: `${id}-skill` }) as HTMLSelectElement;
   fill();
+  preview = skillSelectPreview(skillSel);
   return h(
     'span',
     { class: 'btnrow tight', id },
     catSel,
     skillSel,
+    preview,
     h('button', { class: 'btn small primary', disabled: !usable.length, onclick: () => skillSel.value && take(catSel.value as SkillCat, skillSel.value) }, label),
   );
 }
@@ -301,7 +306,7 @@ export function advanceModal(app: App, playerId: string): HTMLElement {
       h(
         'div',
         { class: 'btnrow', id: 'adv-choices' },
-        pend.choices.map((id) => h('button', { class: 'btn primary', onclick: () => void commit({ kind: 'randomPrimary', cat: pend.cat, skill: id, rolls: pend.rolls }) }, `Take ${E.SKILL_BY_ID[id].name}${E.SKILL_BY_ID[id].support === 'unsupported' ? ' (not in this app yet)' : ''}`)),
+        pend.choices.map((id) => h('button', { class: 'btn primary', onclick: () => void commit({ kind: 'randomPrimary', cat: pend.cat, skill: id, rolls: pend.rolls }) }, skillArtIcon(id), `Take ${E.SKILL_BY_ID[id].name}${E.SKILL_BY_ID[id].support === 'unsupported' ? ' (not in this app yet)' : ''}`)),
       ),
     );
     body.push(h('p', { class: 'small muted' }, `Costs ${E.advancementCost(ap, 'randomPrimary')} SPP. The dice are kept with the player until you choose.`));

@@ -1,3 +1,4 @@
+import { uiIcon } from './ui-art';
 import type { App } from './app';
 import { h, pct } from './dom';
 import { computerToAct, controlledElsewhere, isComputerTeam, remoteHeld, renderAdvisor, renderCoachesCard, renderComputerCard } from './computer';
@@ -5,6 +6,8 @@ import { E, type ActionAvailability, type DecisionRequest, type Facing, type Gam
 import { draftJumps, jumpControl } from './pitch';
 import { endHungryButton } from './tray';
 import { sideClock, totalClock } from './clock';
+import { playerKitColors } from './player-art';
+import { skillArtIcon } from './skill-art';
 
 const ACTION_NAMES: Record<string, string> = { move: 'Move', blitz: 'Blitz', block: 'Block', pass: 'Pass', handoff: 'Hand-off', secure: 'Secure the Ball', foul: 'Foul', ttm: 'Throw Team-mate', special: 'Special' };
 const WEATHER: Record<string, string> = { perfect: 'Perfect Conditions', verySunny: 'Very Sunny (−1 Passing Ability Tests)', pouringRain: 'Pouring Rain (−1 pick up / catch / intercept)', blizzard: 'Blizzard (−1 Rush; Quick/Short passes only)', swelteringHeat: 'Sweltering Heat (no effect during a Turn)' };
@@ -26,6 +29,7 @@ export function teamChip(app: App, t: TeamId) {
 
 export function renderScoreboard(app: App): HTMLElement {
   const g = app.game;
+  const { awayKit } = playerKitColors(g.teams.A.color, g.teams.B.color, g.teams.B.accent);
   const side = (t: TeamId) => {
     const tm = g.teams[t];
     const active = g.turn.active === t && g.phase === 'play';
@@ -33,14 +37,14 @@ export function renderScoreboard(app: App): HTMLElement {
     const clk = sideClock(app, t);
     return h(
       'div',
-      { class: `sb-team ${active ? 'active' : ''} ${t === 'B' ? 'right' : ''}`, style: `--c:${tm.color};--a:${tm.accent}` },
+      { class: `sb-team ${active ? 'active' : ''} ${t === 'B' ? 'right' : ''}`, style: `--c:${t === 'B' && awayKit ? awayKit : tm.color};--a:${tm.accent}` },
       h('div', { class: 'sb-name' }, h('span', { class: 'sb-swatch' }), tm.name, isComputerTeam(app, t) ? h('span', { class: 'sb-cpu', title: 'Coached by the computer' }, 'COMPUTER') : null, active ? h('span', { class: 'sb-turnflag' }, 'TO PLAY') : null),
       h(
         'div',
         { class: 'sb-meta' },
         h('span', { title: 'Turn marker' }, `Turn ${tm.turn}/${E.rulesFor(g).turnsPerHalf}`),
         h('span', { class: 'sep' }, '·'),
-        h('span', { title: 'Team Re-rolls remaining' }, 'Re-rolls ', ...Array.from({ length: Math.min(tm.rerolls, 8) }, () => h('span', { class: 'rr' }, '')), tm.rerolls === 0 ? h('span', { class: 'muted' }, '0') : null, leader),
+        h('span', { title: 'Team Re-rolls remaining' }, uiIcon('dice'), 'Re-rolls ', ...Array.from({ length: Math.min(tm.rerolls, 8) }, () => h('span', { class: 'rr' }, '')), tm.rerolls === 0 ? h('span', { class: 'muted' }, '0') : null, leader),
         clk ? h('span', { class: 'sep' }, '·') : null,
         clk,
       ),
@@ -185,7 +189,7 @@ export function skillChips(p: Player) {
           const def = E.SKILL_BY_ID[k.id];
           const sup = def?.support ?? 'unsupported';
           const tip = def ? `${E.skillName(k)} (${def.active ? 'Active' : 'Passive'}${def.mandatory ? ', must be used' : ''}) — p.${def.page}\n${def.summary}${def.note ? `\n⚠ ${def.note}` : ''}\nv1 support: ${sup}` : k.id;
-          return h('span', { class: `chip sup-${sup}`, title: tip }, E.skillName(k), sup === 'unsupported' ? ' ⚠' : sup === 'partial' ? ' ◐' : sup === 'noEffect' ? ' ○' : '');
+          return h('span', { class: `chip sup-${sup}`, title: tip }, skillArtIcon(k.id), E.skillName(k), sup === 'unsupported' ? ' ⚠' : sup === 'partial' ? ' ◐' : sup === 'noEffect' ? ' ○' : '');
         })
       : h('span', { class: 'muted small' }, 'No skills'),
   );

@@ -20,6 +20,8 @@
  */
 import type { App, Playback } from './app';
 import type { BoardSnap, GameState } from './engine-global';
+import { s } from './dom';
+import { ballIcon } from './pitch-art';
 
 export interface AnimPoint {
   t: number;
@@ -238,9 +240,7 @@ function play(app: App, svg: SVGSVGElement, tl: AnimTimeline, elapsed: number, g
     const endT = tl.ball[tl.ball.length - 1].t / total;
     // The ball drawn at its final place (on the ground or in a player's hands) appears when the flight ends.
     for (const real of svg.querySelectorAll('g.ball')) run(real, [{ offset: 0, opacity: 0 }, { offset: Math.max(0, endT - 0.001), opacity: 0 }, { offset: Math.min(1, endT), opacity: 1 }, { offset: 1, opacity: 1 }]);
-    const fly = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    fly.setAttribute('class', 'ball flyball');
-    fly.innerHTML = '<ellipse cx="0" cy="0" rx="8" ry="5" class="ballbody"></ellipse><line x1="-3.6" y1="0" x2="3.6" y2="0" class="balllace"></line>';
+    const fly = ballIcon(0, 0, 8, 'flyball');
     top.appendChild(fly);
     const fr = frames(tl.ball, ' rotate(-30deg)');
     // Hidden once it has arrived (the real ball takes over).
@@ -252,9 +252,10 @@ function play(app: App, svg: SVGSVGElement, tl: AnimTimeline, elapsed: number, g
   for (const p of tl.pulses) {
     const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     g.setAttribute('transform', `translate(${px(p.x)},${px(p.y)})`);
-    const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    c.setAttribute('r', '15');
-    c.setAttribute('class', 'thud');
+    const c = s('g', { class: 'thud', 'aria-hidden': true },
+      s('path', { d: 'M0-15v5H-2v-5z M0 10v5h2v-5z M-15-1h5v2h-5z M10-1h5v2h-5z' }),
+      s('path', { class: 'thud-sparks', d: 'M-12-11h3v2h2v2h-2v-2h-3z M12-11H9v2H7v2h2v-2h3z M-12 11h3V9h2V7h-2v2h-3z M12 11H9V9H7V7h2v2h3z' }),
+    );
     g.appendChild(c);
     top.appendChild(g);
     const o = p.t / total;

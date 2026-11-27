@@ -1,0 +1,24 @@
+{
+  "width": 288,
+  "height": 144,
+  "frames": {
+    "prayer": [0, 0, 48, 48],
+    "partTimeCoach": [48, 0, 48, 48],
+    "tempCheerleader": [96, 0, 48, 48],
+    "teamMascot": [144, 0, 48, 48],
+    "weatherMage": [192, 0, 48, 48],
+    "blitzersBestKeg": [240, 0, 48, 48],
+    "bribe": [0, 48, 48, 48],
+    "extraTraining": [48, 48, 48, 48],
+    "mortuaryAssistant": [96, 48, 48, 48],
+    "plagueDoctor": [144, 48, 48, 48],
+    "riotousRookies": [192, 48, 48, 48],
+    "wanderingApothecary": [240, 48, 48, 48],
+    "halflingMasterChef": [0, 96, 48, 48],
+    "biasedReferee": [48, 96, 48, 48],
+    "wizard": [96, 96, 48, 48],
+    "josefBugman": [144, 96, 48, 48],
+    "desperateMeasure": [192, 96, 48, 48],
+    "mercenary": [240, 96, 48, 48]
+  }
+}

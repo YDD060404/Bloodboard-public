@@ -1,3 +1,4 @@
+import { uiIcon } from './ui-art';
 /** Home screen (choose a mode) and the Learn screen (course lists with progress). */
 import type { App } from './app';
 import { h } from './dom';
@@ -38,7 +39,7 @@ function modeCard(app: App, mode: 'league' | 'tournament' | 'exhibition', title:
   return h(
     'div',
     { class: 'modecard', id: `card-${mode}` },
-    h('h2', null, title),
+    h('h2', null, uiIcon(mode), title),
     h('p', null, text),
     mode === 'league'
       ? null
@@ -72,7 +73,7 @@ function quickCard(app: App): HTMLElement {
   const presets = quickPresets();
   const p = activeQuick();
   const card = h('div', { class: 'modecard quickcard', id: 'card-quick' });
-  card.appendChild(h('h2', null, 'Quick Match'));
+  card.appendChild(h('h2', null, uiIcon('quick'), 'Quick Match'));
   if (presets.length > 1)
     card.appendChild(
       h(
@@ -121,12 +122,12 @@ export function renderHome(app: App): HTMLElement {
     app.st.history.length || app.game.log.length
       ? h('button', { class: 'btn', onclick: () => app.set({ screen: 'board' }) }, `Continue: ${inBoard.kind === 'match' ? app.game.title ?? 'match' : app.st.docName ?? 'current board'}`)
       : null;
-  const card = (title: string, text: string, btn: HTMLElement, extra?: HTMLElement | null) => h('div', { class: 'modecard' }, h('h2', null, title), h('p', null, text), extra ?? null, btn);
+  const card = (title: string, text: string, btn: HTMLElement, extra?: HTMLElement | null) => h('div', { class: 'modecard' }, h('h2', null, uiIcon('learn'), title), h('p', null, text), extra ?? null, btn);
   return h(
     'div',
     { class: 'home' },
-    h('div', { class: 'hero' }, h('span', { class: 'logo big' }, '◆'), h('div', null, h('h1', null, 'Bloodboard Unified'), h('p', { class: 'muted' }, 'Play in your browser. Join a room with a friend, or practise locally with your own coaches.'))),
-    h('div', { class: 'modecard online-room-card' }, h('h2', null, 'Play with a friend'), h('p', null, 'Open the same server address on both devices. Player 1 sets up the match; Player 2 joins with the private room code.'), h('button', { class: 'btn primary', id: 'online-room-open', onclick: () => openLan(app) }, app.lan ? 'Manage my room' : 'Join / reconnect'), h('p', { class: 'small muted' }, 'Temporary disconnect keeps your seat. The host can archive an unfinished match and open a fresh room.')),
+    h('div', { class: 'hero' }, h('div', null, h('h1', null, 'Bloodboard Unified'), h('p', { class: 'muted' }, 'Play in your browser. Join a room with a friend, or practise locally with your own coaches.'))),
+    h('div', { class: 'modecard online-room-card' }, h('h2', null, uiIcon('network'), 'Play with a friend'), h('p', null, 'Open the same server address on both devices. Player 1 sets up the match; Player 2 joins with the private room code.'), h('button', { class: 'btn primary', id: 'online-room-open', onclick: () => openLan(app) }, app.lan ? 'Manage my room' : 'Join / reconnect'), h('p', { class: 'small muted' }, 'Temporary disconnect keeps your seat. The host can archive an unfinished match and open a fresh room.')),
     cont ? h('div', { class: 'btnrow center' }, cont) : null,
     h('div', { class: 'modes quickrow' }, quickCard(app)),
     h(
@@ -135,7 +136,7 @@ export function renderHome(app: App): HTMLElement {
       modeCard(app, 'league', 'League', 'Your saved League teams with their team state — players, injuries, Star Player Points and advancement (pp.96-97) — played 11-a-side, with the pre-match Journeymen, Petty Cash and Inducements (Star Players for hire, p.94).'),
       modeCard(app, 'tournament', 'Tournament', 'Matched Play: a Team Draft Budget and Skill Points by Tier (official May 2026 Tiers; Mega-stars) — 11-a-side (rulebook pp.110-113) or Sevens (Spike! 22 pp.18-19).'),
       modeCard(app, 'exhibition', 'Exhibition', 'One-off matches with drafted teams and no purchased skills (pp.114-117). Also the All-Star Match (Star Players only — a custom variant) and the Tactical board.', [
-        h('button', { class: 'btn small', id: 'mode-allstar', title: 'All-Star Match: two squads of Star Players (custom Exhibition variant)', onclick: () => openSetup(app, 'allstar') }, '★ All-Star Match'),
+        h('button', { class: 'btn small', id: 'mode-allstar', title: 'All-Star Match: two squads of Star Players (custom Exhibition variant)', onclick: () => openSetup(app, 'allstar') }, uiIcon('star'), '★ All-Star Match'),
         h('button', { class: 'btn small', id: 'mode-board', title: 'Free set-up of any position, played with a fixed dice seed (Reset, Replay, New seed)', onclick: () => openPractice(app, 0) }, 'Tactical board'),
       ]),
       card('Teaching', 'Basic Tutorials on the core rules, and Block School — 80 blocking exercises in 7 levels, each playable on the board with hints and engine-checked solutions.', h('button', { class: 'btn primary', id: 'mode-learn', onclick: () => app.set({ screen: 'learn' }) }, 'Open Teaching')),

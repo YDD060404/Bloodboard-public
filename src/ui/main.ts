@@ -1,3 +1,5 @@
+import { arenaChoice, arenaNames } from './arena-theme';
+import { uiIcon } from './ui-art';
 import { App } from './app';
 import { clear, h } from './dom';
 import { E, type Coord, type GameState, type PathStep, type Player, type TeamId } from './engine-global';
@@ -142,18 +144,18 @@ export function boot(root: HTMLElement): App {
     const t = $('.topbar');
     clear(t);
     const st = app.st;
-    t.appendChild(h('button', { class: 'brand linkbtn', title: 'Home', onclick: () => app.set({ screen: 'home', modal: null }) }, h('span', { class: 'logo' }, '◆'), h('div', null, h('div', { class: 'title' }, 'Bloodboard Unified'), h('div', { class: 'subtitle' }, `Browser edition · ${E.BUILD_FINGERPRINT.version}`))));
+    t.appendChild(h('button', { class: 'brand linkbtn', title: 'Home', onclick: () => app.set({ screen: 'home', modal: null }) }, uiIcon('exhibition'), h('div', null, h('div', { class: 'title' }, 'Bloodboard Unified'), h('div', { class: 'subtitle' }, `Browser edition · ${E.BUILD_FINGERPRINT.version}`))));
     const nav = h(
       'div',
       { class: 'seg nav' },
-      h('button', { class: `segbtn ${st.screen === 'home' ? 'on' : ''}`, onclick: () => app.set({ screen: 'home' }) }, 'Home'),
-      h('button', { class: `segbtn ${st.screen === 'board' ? 'on' : ''}`, onclick: () => app.set({ screen: 'board' }) }, 'Board'),
-      h('button', { class: `segbtn ${st.screen === 'teams' ? 'on' : ''}`, onclick: () => app.set({ screen: 'teams' }) }, 'Teams'),
-      h('button', { class: `segbtn ${st.screen === 'learn' ? 'on' : ''}`, onclick: () => app.set({ screen: 'learn' }) }, 'Teaching'),
+      h('button', { class: `segbtn ${st.screen === 'home' ? 'on' : ''}`, onclick: () => app.set({ screen: 'home' }) }, uiIcon('stadium'), 'Home'),
+      h('button', { class: `segbtn ${st.screen === 'board' ? 'on' : ''}`, onclick: () => app.set({ screen: 'board' }) }, uiIcon('board'), 'Board'),
+      h('button', { class: `segbtn ${st.screen === 'teams' ? 'on' : ''}`, onclick: () => app.set({ screen: 'teams' }) }, uiIcon('teams'), 'Teams'),
+      h('button', { class: `segbtn ${st.screen === 'learn' ? 'on' : ''}`, onclick: () => app.set({ screen: 'learn' }) }, uiIcon('learn'), 'Teaching'),
     );
     t.appendChild(nav);
-    t.appendChild(h('button', { class: `btn small ${app.lan?.active ? 'on' : ''}`, id: 'lan-open', title: 'Play over a local network or the internet', onclick: () => openLan(app) }, app.lan ? (app.lan.status === 'online' ? `Network ● P${app.lan.seat === 'A' ? 1 : app.lan.seat === 'B' ? 2 : '–'}` : `Network (${app.lan.status})`) : 'Play online'));
-    t.appendChild(h('button', { class: 'btn small', id: 'training-open', title: 'Tactical training exercises', onclick: () => openTraining(app) }, 'Training'));
+    t.appendChild(h('button', { class: `btn small ${app.lan?.active ? 'on' : ''}`, id: 'lan-open', title: 'Play over a local network or the internet', onclick: () => openLan(app) }, uiIcon('network'), app.lan ? (app.lan.status === 'online' ? `Network ● P${app.lan.seat === 'A' ? 1 : app.lan.seat === 'B' ? 2 : '–'}` : `Network (${app.lan.status})`) : 'Play online'));
+    t.appendChild(h('button', { class: 'btn small', id: 'training-open', title: 'Tactical training exercises', onclick: () => openTraining(app) }, uiIcon('training'), 'Training'));
     if (st.screen !== 'board') {
       t.appendChild(h('div', { class: 'menu' }, h('button', { class: 'btn small ghost', onclick: () => app.set({ modal: { kind: 'help' } }) }, 'Help')));
       return;
@@ -200,6 +202,10 @@ export function boot(root: HTMLElement): App {
     menu.appendChild(h('button', { class: `btn small ${st.showReach ? 'on' : ''}`, title: 'Toggle the movement area of the selected player (R)', onclick: () => { app.st.showReach = !st.showReach; app.savePrefs(); app.emit(); } }, 'Move area'));
     menu.appendChild(h('button', { class: `btn small ${st.pitchOrientation === 'vertical' ? 'on' : ''}`, id: 'pitch-orientation-toggle', 'aria-pressed': st.pitchOrientation === 'vertical' ? 'true' : 'false', title: 'Switch between horizontal and vertical pitch views', onclick: () => { app.st.pitchOrientation = st.pitchOrientation === 'vertical' ? 'horizontal' : 'vertical'; app.savePrefs(); app.emit(); } }, st.pitchOrientation === 'vertical' ? 'Horizontal pitch' : 'Vertical pitch'));
     menu.appendChild(h('button', { class: 'btn small ghost', onclick: () => app.set({ modal: { kind: 'help' } }) }, 'Help'));
+    const ground = h('select', { id: 'arena-select', 'aria-label': 'Pitch theme', title: 'Pitch theme',
+      onchange: (event: Event) => { st.arena = arenaChoice((event.target as HTMLSelectElement).value); app.savePrefs(); app.emit(); } },
+      Object.entries(arenaNames).map(([value, title]) => h('option', { value, selected: value === st.arena }, title)));
+    menu.appendChild(h('label', { class: 'arena-control' }, uiIcon('stadium'), ground));
     t.appendChild(menu);
   }
 

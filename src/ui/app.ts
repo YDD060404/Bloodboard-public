@@ -1,3 +1,4 @@
+import { arenaChoice, type ArenaChoice } from './arena-theme';
 import { noteExecution, REACTION_MS } from './avatars';
 import { CoachContextStore, type ContextResetCode } from '../platform/hostext';
 import {
@@ -223,6 +224,7 @@ export interface AppState {
   pitchOrientation: 'horizontal' | 'vertical';
   pitchZoom: number;
   pitchFit: boolean;
+  arena: ArenaChoice;
   setupTool: SetupTool;
   docName: string | null;
   /** V6: the saved file this board is tied to (the file name inside the store). The display name and the match id are separate. */
@@ -291,7 +293,7 @@ type Listener = () => void;
 
 const PREFS_KEY = 'bloodboard.prefs.v2';
 
-function loadPrefs(): { pitchZoom?: number; pitchFit?: boolean; pitchOrientation?: 'horizontal' | 'vertical'; pauseDice?: boolean; animate?: boolean; showReach?: boolean; computerFast?: boolean; computerSpeed?: ComputerSpeed; computerExplain?: boolean; logOpen?: boolean; legendOpen?: boolean; advisorAi?: string } {
+function loadPrefs(): { arena?: ArenaChoice; pitchZoom?: number; pitchFit?: boolean; pitchOrientation?: 'horizontal' | 'vertical'; pauseDice?: boolean; animate?: boolean; showReach?: boolean; computerFast?: boolean; computerSpeed?: ComputerSpeed; computerExplain?: boolean; logOpen?: boolean; legendOpen?: boolean; advisorAi?: string } {
   try {
     return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
   } catch {
@@ -339,6 +341,7 @@ export class App {
       showReach: prefs.showReach ?? true,
       pitchOrientation: prefs.pitchOrientation === 'vertical' ? 'vertical' : 'horizontal',
       pitchZoom: typeof prefs.pitchZoom === 'number' && Number.isFinite(prefs.pitchZoom) ? Math.max(0.75, Math.min(2, prefs.pitchZoom)) : 1,
+      arena: arenaChoice(prefs.arena),
       pitchFit: prefs.pitchFit === true,
       setupTool: { kind: 'select' },
       docName: null,
@@ -378,7 +381,7 @@ export class App {
 
   savePrefs() {
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ pitchZoom: this.st.pitchZoom, pitchFit: this.st.pitchFit, pitchOrientation: this.st.pitchOrientation, pauseDice: this.st.pauseDice, animate: this.st.animate, showReach: this.st.showReach, computerFast: this.st.computer.fast, computerSpeed: this.st.computer.speed, computerExplain: this.st.computer.explain, logOpen: this.st.logOpen, legendOpen: this.st.legendOpen, advisorAi: this.st.computer.advisorAi }));
+      localStorage.setItem(PREFS_KEY, JSON.stringify({ arena: this.st.arena, pitchZoom: this.st.pitchZoom, pitchFit: this.st.pitchFit, pitchOrientation: this.st.pitchOrientation, pauseDice: this.st.pauseDice, animate: this.st.animate, showReach: this.st.showReach, computerFast: this.st.computer.fast, computerSpeed: this.st.computer.speed, computerExplain: this.st.computer.explain, logOpen: this.st.logOpen, legendOpen: this.st.legendOpen, advisorAi: this.st.computer.advisorAi }));
     } catch {
       /* preferences are optional */
     }

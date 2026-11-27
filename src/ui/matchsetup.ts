@@ -13,6 +13,8 @@
  */
 import type { App, TeamFormat } from './app';
 import { h } from './dom';
+import { inducementArtIcon } from './inducement-art';
+import { starArtIcon } from './star-art';
 import { E, type CoachRef, type TeamDef, type TeamId } from './engine-global';
 import { WORKER_CHOICES, autoWorkers, effectiveWorkers, poolProblem, setWorkersSetting, workersSetting } from './enginepool';
 import { BUNDLED_FILES, coachById, fallbackCoach, legacyAiId, listCoaches, usableCoaches, type CoachEntry } from '../ai/index';
@@ -582,6 +584,7 @@ function allStarPicker(app: App, cfg: ModeCfg, key: 'p1' | 'p2'): HTMLElement {
               remember(app);
             },
           },
+          starArtIcon(p.star),
           `${p.name} ✕`,
         ),
       ),
@@ -994,7 +997,7 @@ function leaguePanel(app: App, cfg: ModeCfg, a: TeamDef, b: TeamDef): HTMLElemen
         'div',
         { class: 'btnrow tight' },
         h('span', null, 'Star Players: '),
-        buy.stars.map((id) => h('button', { class: 'chip btnchip', 'data-hired': id, onclick: () => { const pair = E.STAR_BY_ID[id]?.pair; buy.stars = buy.stars.filter((x) => x !== id && x !== pair); app.emit(); } }, `${E.STAR_BY_ID[id]?.name} ✕`)),
+        buy.stars.map((id) => h('button', { class: 'chip btnchip', 'data-hired': id, onclick: () => { const pair = E.STAR_BY_ID[id]?.pair; buy.stars = buy.stars.filter((x) => x !== id && x !== pair); app.emit(); } }, starArtIcon(id), `${E.STAR_BY_ID[id]?.name} ✕`)),
         h(
           'select',
           { id: `league-star-${t}`, onchange: (e: Event) => { const id = (e.target as HTMLSelectElement).value; if (!id) return; const st = E.STAR_BY_ID[id]; buy.stars = [...buy.stars, id, ...(st?.pair ? [st.pair] : [])]; app.emit(); } },
@@ -1013,6 +1016,7 @@ function leaguePanel(app: App, cfg: ModeCfg, a: TeamDef, b: TeamDef): HTMLElemen
           h(
             'span',
             { class: 'chip', 'data-league-ind': o.id },
+            inducementArtIcon(o.id, 20),
             `${o.name} ${(o.cost / 1000).toFixed(0)}k ×${o.have}/${o.max} `,
             h('button', { class: 'btn tiny ghost', disabled: o.have <= 0, onclick: () => { buy.inducements[o.id] = o.have - 1; if (!buy.inducements[o.id]) delete buy.inducements[o.id]; app.emit(); } }, '−'),
             h('button', { class: 'btn tiny ghost', disabled: o.have >= o.max || o.cost > left, onclick: () => { buy.inducements[o.id] = o.have + 1; app.emit(); } }, '+'),

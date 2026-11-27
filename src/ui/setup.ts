@@ -3,6 +3,7 @@ import { h } from './dom';
 import { E, type GameState, type Player, type SkillRef, type TeamId, type Weather } from './engine-global';
 import { skillChips } from './panels';
 import { armDrag } from './drag';
+import { skillArtIcon, skillSelectPreview } from './skill-art';
 
 function numInput(value: number, min: number, max: number, onchange: (v: number) => void, attrs: Record<string, unknown> = {}) {
   return h('input', {
@@ -175,13 +176,14 @@ function playerEditor(app: App, p: Player) {
       'div',
       { class: 'chips editable' },
       p.skills.map((k, i) =>
-        h('span', { class: `chip sup-${E.SKILL_BY_ID[k.id]?.support ?? 'unsupported'}` }, E.skillName(k), h('button', { class: 'x', title: 'Remove', onclick: () => { p.skills.splice(i, 1); touch(app); } }, '×')),
+        h('span', { class: `chip sup-${E.SKILL_BY_ID[k.id]?.support ?? 'unsupported'}` }, skillArtIcon(k.id), E.skillName(k), h('button', { class: 'x', title: 'Remove', onclick: () => { p.skills.splice(i, 1); touch(app); } }, '×')),
       ),
     ),
     h(
       'div',
       { class: 'addskill' },
       (addSel = h('select', null, SKILL_OPTIONS())),
+      skillSelectPreview(addSel),
       (addVal = h('input', { type: 'text', placeholder: 'X+ / keyword', class: 'small', size: 8 })),
       h('button', { class: 'btn small', onclick: addSkill }, 'Add'),
     ),

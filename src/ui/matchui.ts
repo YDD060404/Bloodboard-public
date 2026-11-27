@@ -1,3 +1,4 @@
+import { inducementArtIcon } from './inducement-art';
 /**
  * Match flow panel: pre-game, set-up editor (validated by the engine, p.47),
  * kick-off, interactive Kick-off Events, End of Drive, half-time and full time.
@@ -523,16 +524,32 @@ export function renderMatchPanel(app: App): HTMLElement | null {
       ),
     );
   // V5: Inducements bought on the Team Draft Lists (pp.141-147) and what is left of the once-per-game ones.
-  const indTeams = (['A', 'B'] as TeamId[]).filter((t) => Object.keys(m.inducements?.[t] ?? {}).length);
+  const indTeams = (['A', 'B'] as const).map((t) => {
+    const items = Object.entries(m.inducements?.[t] ?? {});
+    const mercenaries = g.players.filter((p) => p.team === t && p.mercenary).length;
+    if (mercenaries) items.push(['mercenary', mercenaries]);
+    return { t, items };
+  }).filter(({ items }) => items.length);
   if (indTeams.length)
     card.appendChild(
       h(
         'p',
         { class: 'small muted', id: 'match-inducements' },
         'Inducements — ',
-        indTeams
-          .map((t) => `${name(t)}: ${Object.entries(m.inducements![t]).map(([id, k]) => `${k > 1 ? `${k} × ` : ''}${E.INDUCEMENT_BY_ID[id]?.name ?? id}${['weatherMage', 'mortuaryAssistant', 'plagueDoctor', 'wanderingApothecary', 'josefBugman', 'wizard'].includes(id) && E.induceLeft(g, t, id) < k ? ' (used)' : ''}`).join(', ')}`)
-          .join(' — '),
+        indTeams.map(({ t, items }, teamIndex) => [
+          teamIndex ? ' — ' : '',
+          `${name(t)}: `,
+          items.map(([id, k], itemIndex) => {
+            const definition = E.INDUCEMENT_BY_ID[id];
+            const label = id === 'mercenary' ? 'Mercenary Players' : definition?.name ?? id;
+            const used = ['weatherMage', 'mortuaryAssistant', 'plagueDoctor', 'wanderingApothecary', 'josefBugman', 'wizard'].includes(id)
+              && E.induceLeft(g, t, id) < k;
+            return [
+              itemIndex ? ', ' : '',
+              h('span', { title: definition?.summary }, inducementArtIcon(id, 18), `${k > 1 ? `${k} × ` : ''}${label}${used ? ' (used)' : ''}`),
+            ];
+          }),
+        ]),
       ),
     );
   // V5.5: Blood Bowl Sevens Desperate Measures (Spike! 22 p.15): what each team rolled and what is used.
@@ -542,6 +559,7 @@ export function renderMatchPanel(app: App): HTMLElement | null {
       h(
         'p',
         { class: 'small muted', id: 'match-desperate' },
+        inducementArtIcon('desperateMeasure', 18),
         'Desperate Measures — ',
         dmTeams.map((t) => `${name(t)}: ${(m.desperate![t] ?? []).map((n) => `${E.DESPERATE[n].name}${(m.desperateUsed?.[t] ?? []).includes(n) ? ' (used)' : ''}`).join(', ')}`).join(' — '),
       ),
@@ -566,6 +584,7 @@ export function renderMatchPanel(app: App): HTMLElement | null {
       h(
         'p',
         { class: 'small muted', id: 'match-prayers' },
+        inducementArtIcon('prayer', 18),
         'Prayers to Nuffle — ',
         prTeams.map((t) => `${name(t)}: ${E.prayersOf(g, t).map((n) => E.PRAYERS[n].name).join(', ')}`).join(' — '),
       ),

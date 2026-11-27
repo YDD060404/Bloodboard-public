@@ -1,3 +1,6 @@
+import { inducementArtIcon } from './inducement-art';
+import { skillArtIcon } from './skill-art';
+import { starArtIcon } from './star-art';
 /**
  * Saved teams and the New Match screen, by mode (V5 step 6):
  *  - League: flexible team state, Star Player Points and advancement (11-a-side);
@@ -718,7 +721,7 @@ function renderStars(t: TeamDef, touch: () => void): HTMLElement {
     return h(
       'tr',
       { 'data-star': s.id, class: E.starSupported(s.id) ? '' : 'muted' },
-      h('td', null, h('b', null, s.name), s.pair ? h('span', { class: 'small muted' }, ` (with ${pairName})`) : null, ' ', h('span', { class: 'small muted' }, `p.${s.page}`)),
+      h('td', null, starArtIcon(s.id), h('b', null, s.name), s.pair ? h('span', { class: 'small muted' }, ` (with ${pairName})`) : null, ' ', h('span', { class: 'small muted' }, `p.${s.page}`)),
       h('td', { class: 'small' }, `${(s.cost / 1000).toFixed(0)}k${s.pair ? ' pair' : ''}${E.isTournamentTeam(t) ? ` + ${E.isMegaStar(s.id) ? E.MEGA_STAR_COST : E.MATCHED.standard.starCost} SP` : ''}`, E.isMegaStar(s.id) ? h('div', { class: 'variant-chip' }, 'MEGA-STAR') : null),
       h('td', { class: 'small' }, prof),
       h('td', { class: 'small' }, s.skills.map((k) => E.skillName(k)).join(', ')),
@@ -791,7 +794,7 @@ function renderInducements(t: TeamDef, r: Roster, touch: () => void): HTMLElemen
     return h(
       'tr',
       { 'data-inducement': d.id, class: why ? 'muted' : '' },
-      h('td', { title: d.summary }, d.name, ' ', h('span', { class: 'small muted' }, sevens ? `Spike! 22 p.${d.page}` : `p.${d.page}`)),
+      h('td', { title: d.summary }, inducementArtIcon(d.id, 28), d.name, ' ', h('span', { class: 'small muted' }, sevens ? `Spike! 22 p.${d.page}` : `p.${d.page}`)),
       h('td', { class: 'small' }, `${(price / 1000).toFixed(0)}k`),
       h('td', { class: 'small' }, `0-${max}`),
       h(
@@ -836,6 +839,7 @@ function renderInducements(t: TeamDef, r: Roster, touch: () => void): HTMLElemen
           'label',
           { class: 'small', title: `Mercenary Players (p.${E.MERCENARY.page}): a roster player for +30,000 gp, with Loner (4+); one Primary skill for +50,000 gp; at most three` },
           h('input', { type: 'checkbox', id: 'add-as-merc', checked: addAsMerc, onchange: (e: Event) => { addAsMerc = (e.target as HTMLInputElement).checked; } }),
+          inducementArtIcon('mercenary', 20),
           ' Add players as Mercenaries (+30,000 gp, Loner (4+), p.147)',
         )
       : null,
@@ -856,7 +860,8 @@ function mercControls(t: TeamDef, p: TeamPlayerDef, touch: () => void): HTMLElem
   return h(
     'span',
     { class: 'merc' },
-    h('span', { class: 'variant-chip', title: 'Mercenary Player (p.147): +30,000 gp, Loner (4+) in the match' }, 'MERCENARY'),
+    h('span', { class: 'variant-chip', title: 'Mercenary Player (p.147): +30,000 gp, Loner (4+) in the match' }, inducementArtIcon('mercenary', 16), 'MERCENARY'),
+    p.mercSkill ? skillArtIcon(p.mercSkill) : null,
     h(
       'select',
       { class: 'small merc-skill', title: 'One Primary skill for +50,000 gp (p.147)', onclick: (e: Event) => e.stopPropagation(), onchange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; p.mercSkill = v || undefined; touch(); } },
@@ -874,7 +879,7 @@ function boughtSkillControl(t: TeamDef, p: TeamPlayerDef, touch: () => void): HT
   return h(
     'span',
     { class: 'bought' },
-    p.boughtSkill ? h('span', { class: 'variant-chip bought-chip', title: 'Bought with Skill Points (Matched Play)' }, `+ ${E.SKILL_BY_ID[p.boughtSkill]?.name ?? p.boughtSkill}`) : null,
+    p.boughtSkill ? h('span', { class: 'variant-chip bought-chip', title: 'Bought with Skill Points (Matched Play)' }, skillArtIcon(p.boughtSkill), `+ ${E.SKILL_BY_ID[p.boughtSkill]?.name ?? p.boughtSkill}`) : null,
     h(
       'select',
       { class: 'small buy-skill', title: 'One extra skill for Skill Points (p.112; Sevens Spike! 22 p.19)', onclick: (e: Event) => e.stopPropagation(), onchange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; p.boughtSkill = v || undefined; touch(); } },
@@ -907,7 +912,7 @@ function playerRow(app: App, t: TeamDef, p: TeamPlayerDef, league: boolean, touc
     'tr',
     { class: sel ? 'sel' : '', onclick: () => { app.st.teamSel = p.id; app.emit(); } },
     h('td', null, league ? num(p.number, 1, 99, (v) => { p.number = v; touch(); }) : String(p.number)),
-    h('td', null, h('input', { type: 'text', value: p.name, onchange: (e: Event) => { p.name = (e.target as HTMLInputElement).value; touch(); } })),
+    h('td', null, starArtIcon(p.star), h('input', { type: 'text', value: p.name, onchange: (e: Event) => { p.name = (e.target as HTMLInputElement).value; touch(); } })),
     h(
       'td',
       null,
@@ -945,7 +950,7 @@ function playerRow(app: App, t: TeamDef, p: TeamPlayerDef, league: boolean, touc
         ? h(
             'span',
             null,
-            p.skills.map((s) => h('button', { class: 'chip btnchip', title: 'Remove this skill', onclick: (e: Event) => { e.stopPropagation(); p.skills = p.skills.filter((x) => x !== s); touch(); } }, `${E.skillName(s)} ✕`)),
+            p.skills.map((s) => h('button', { class: 'chip btnchip', title: 'Remove this skill', onclick: (e: Event) => { e.stopPropagation(); p.skills = p.skills.filter((x) => x !== s); touch(); } }, skillArtIcon(s.id), h('span', null, E.skillName(s)), ' ✕')),
             skillSel,
           )
         : h('span', null, skillChips({ skills: p.skills } as never), tournament ? boughtSkillControl(t, p, touch) : null),
