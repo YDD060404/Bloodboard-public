@@ -133,7 +133,7 @@ export class Room {
   }
 
   open() {
-    const rec = { k: 'room', codeHash: this.codeHash, createdAt: this.createdAt, protocol: PROTOCOL, engine: this.fingerprint.version };
+    const rec = { k: 'room', codeHash: this.codeHash, createdAt: this.createdAt, protocol: PROTOCOL, engine: this.fingerprint.version, rulesHash: this.fingerprint.rulesHash };
     if (this.store && this.store.durable) this._needHeader = rec; // written by the first successful tx(); until then nothing else may be persisted
     else this._write(rec);
     return this;

@@ -7,6 +7,8 @@
  * Codex) without loss. See docs/INTERFACE.md for the full contract.
  */
 
+import type { CharKey } from './advancement';
+
 export type TeamId = 'A' | 'B';
 
 /** Game variant: standard Blood Bowl, or Blood Bowl Sevens (Spike! Journal 22; see variant.ts). */
@@ -32,6 +34,19 @@ export interface SkillRef {
 
 export type Location = 'pitch' | 'reserves' | 'ko' | 'cas' | 'sentOff';
 export type Stance = 'standing' | 'prone' | 'stunned';
+
+export interface LeagueInjury {
+  result: string;
+  /** The rolled characteristic, also when at its worst value (Miss Next Game only). */
+  characteristic?: CharKey;
+  /** Hatred keyword actually gained for this wound after the Getting Even roll and coach choice (p.68). */
+  gettingEven?: string;
+  sourcePlayerId?: string;
+  /** Eligible Getting Even keywords (p.68) of the player who caused the injury. */
+  sourceKeywords?: string[];
+  /** A crowd injury may have a known pusher, separately from a direct player cause. */
+  crowdPusherId?: string;
+}
 
 export interface Player {
   id: string;
@@ -65,6 +80,12 @@ export interface Player {
   usage: SkillUsage;
   /** Casualty table result, for display (p.67). */
   casualtyResult?: string;
+  /** Separate final Casualties from simultaneous hits, in hit order. casualtyResult remains the worst. */
+  casualtyResults?: string[];
+  /** Niggling Injuries carried into this League game (p.67). */
+  nigglingInjuries?: number;
+  /** Final, unhealed wounds for post-game League roster updates. */
+  leagueInjuries?: LeagueInjury[];
   /** Match play: id of the player in the saved team (TeamDef) this player came from. */
   defId?: string;
   /** Match play: took part in the current Drive (Secret Weapon, p.135). */
@@ -101,8 +122,10 @@ export interface Player {
   hexed?: { half: MatchPeriod; turn: number };
   /** Grak's I'll Carry You (p.200): Crumbleberry is carried by this player (off the pitch until set down). */
   carriedBy?: string;
-  /** Where the carried player was picked up (fallback for setting them down). */
+  /** The last square of the carrier (for older rules revisions, where the partner was picked up). */
   carriedFrom?: Coord;
+  /** Crumbleberry retains possession while carried, with no ball on the pitch until set down. */
+  carriedBall?: boolean;
   /** Sports-Wizard's Zap! (p.149): turned into a Frog until the end of the Drive — the player's own profile, restored then. */
   frog?: { ma: number; st: number; ag: number; pa: number | null; av: number; skills: SkillRef[]; keywords: string[]; position: string };
 }
@@ -369,7 +392,8 @@ export interface GameState {
   options: GameOptions;
   log: LogEntry[];
   pending: PendingAction | null;
-  touchdown?: { team: TeamId; playerId: string; duringTeamTurn: TeamId };
+  /** A kick-off touchdown happens before either team's Turn. */
+  touchdown?: { team: TeamId; playerId: string; duringTeamTurn: TeamId | null };
   /** Present when this state is a full match between two saved teams (see match.ts). */
   match?: MatchState;
   /**
@@ -481,6 +505,8 @@ export interface MatchState {
   options: MatchOptions;
   /** Saved team (TeamDef) ids for both sides (a mirror copy has its own id, see `mirror`). */
   teamIds: Record<TeamId, string>;
+  /** Saved-team player ids who sat out this fixture to recover from an injury. */
+  missedForInjury?: Partial<Record<TeamId, string[]>>;
   /**
    * V5.5: both coaches chose the same saved team. Player 2 (`team`) plays an independent match copy of saved team
    * `of` — its name marked "*", its colours inverted, its own team and player ids. Nothing from the copy is ever
@@ -533,7 +559,13 @@ export interface MatchState {
   /** Blood Bowl Sevens Desperate Measures (Spike! 22 p.15): D8 results each team rolled, and those used. */
   desperate?: Record<TeamId, number[]>;
   desperateUsed?: Record<TeamId, number[]>;
-  result?: { winner: TeamId | null; score: Record<TeamId, number>; penalties?: Record<TeamId, number> };
+  result?: {
+    winner: TeamId | null;
+    score: Record<TeamId, number>;
+    penalties?: Record<TeamId, number>;
+    /** No-penalty concession (Sevens p.10): record the played score for the post-game sequence. */
+    concession?: { team: TeamId; playedScore: Record<TeamId, number> };
+  };
   /**
    * Star Player Points earned in this match (p.96), by player id: counts of
    * Completions, Throw Team-mate Superb Throws landed, safe landings,
@@ -672,6 +704,8 @@ export type MatchInput =
   | { kind: 'throwARock'; team: TeamId }
   /** End of Drive sequence and the next Drive / half / full time (p.82-83). */
   | { kind: 'nextDrive' }
+  /** At set-up, a Sevens team that cannot field three players may concede without penalty (Spike! 22 p.10). */
+  | { kind: 'concedeWithoutPenalty'; team: TeamId }
   /**
    * V5.5 (interface, not a rule): change who coaches a team from now on — a computer coach (an AI file), or null for
    * the human at this computer; with `coach.takeover`, a temporary takeover of a human-coached team. Only between

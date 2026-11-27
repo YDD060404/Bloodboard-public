@@ -1,4 +1,3 @@
-import { inducementArtIcon } from './inducement-art';
 /**
  * Match flow panel: pre-game, set-up editor (validated by the engine, p.47),
  * kick-off, interactive Kick-off Events, End of Drive, half-time and full time.
@@ -6,8 +5,9 @@ import { inducementArtIcon } from './inducement-art';
 import { renderPostGame } from './advance';
 import type { App, SetupDraft } from './app';
 import { h } from './dom';
+import { inducementArtIcon } from './inducement-art';
 import { E, type Coord, type GameState, type Roster, type TeamDef, type TeamId } from './engine-global';
-import { computerOf, computerToAct } from './computer';
+import { computerOf, computerToAct, controlledElsewhere } from './computer';
 import { armDrag } from './drag';
 import { renderWizardControls, wizardClick, wizardMarks } from './wizard';
 import { ruleTag } from './panels';
@@ -226,6 +226,49 @@ function moved(g: GameState, d: SetupDraft): string[] {
   });
 }
 
+function editSetupDraft(app: App, d: SetupDraft, positions: Record<string, Coord | null>) {
+  if (d.kind === 'quickSnap') {
+    const reason = E.matchInputReason(app.game, eventInput('quickSnap', positions as Record<string, Coord>));
+    if (reason) {
+      app.toast(reason, 'error');
+      return false;
+    }
+  }
+  const ids = new Set([...Object.keys(d.positions), ...Object.keys(positions)]);
+  if ([...ids].some(id => !sameSquare(d.positions[id], positions[id]))) {
+    (d.moveHistory ??= []).push(d.positions);
+    d.positions = positions;
+  }
+  app.dismissStaleError();
+  app.emit();
+  return true;
+}
+
+function sameSquare(a?: Coord | null, b?: Coord | null): boolean {
+  return a === b || (!!a && !!b && a.x === b.x && a.y === b.y);
+}
+
+export function undoMatchSetupMove(app: App): boolean {
+  if (app.st.screen !== 'board' || app.st.ctx.kind !== 'match') return false;
+  const d = ensureDraft(app);
+  if (!d || controlledElsewhere(app, d.team)) return false;
+  const previous = d.moveHistory?.pop();
+  if (!previous) return false;
+  d.positions = previous;
+  app.st.selected = null;
+  app.dismissStaleError();
+  app.emit();
+  return true;
+}
+
+function draftPlayerEligible(g: GameState, d: SetupDraft, id: string): boolean {
+  const p = E.findPlayer(g, id);
+  if (!p || p.team !== d.team || p.benched) return false;
+  if (d.kind === 'setup') return p.location === 'pitch' || p.location === 'reserves';
+  if (d.kind === 'swarming') return E.swarmingCandidates(g, d.team).some(candidate => candidate.id === id);
+  return p.location === 'pitch' && (d.kind === 'dwarfenWisdom' || E.isOpen(g, p));
+}
+
 /** Board clicks during set-up / kick-off. Returns true when handled. */
 /** Modifier keys of the last pitch click (set by the pitch input handler): Shift/⌘ = select without swapping. */
 export const mods = { select: false };
@@ -239,22 +282,19 @@ function swapInDraft(app: App, d: SetupDraft, a: string, b: string) {
   const ca = pa.location === 'pitch' && pa.pos ? { ...pa.pos } : null;
   const cb = pb.location === 'pitch' && pb.pos ? { ...pb.pos } : null;
   if (!cb) return;
+  const positions = { ...d.positions, [a]: cb, [b]: ca };
   // Limited re-arrangements (Solid Defence: D3+3 players) count both players as moved.
   const ph = app.game.match?.pendingPhase;
   if (d.kind !== 'setup' && ph && 'max' in ph) {
     const before = moved(app.game, d);
-    const after = new Set([...before, a, b]);
-    if (after.size > (ph.max as number)) {
+    const after = moved(app.game, { ...d, positions });
+    if (after.length > (ph.max as number)) {
       app.toast(`At most ${ph.max} players can be set up again — ${before.length} already moved. Put one back first (Backspace with it selected).`, 'error');
       return;
     }
   }
-  d.positions[a] = cb;
-  if (ca) d.positions[b] = ca;
-  else d.positions[b] = null;
   app.st.selected = null;
-  app.emit();
-  app.toast(ca ? `Swapped ${E.label(pa)} and ${E.label(pb)}.` : `${E.label(pa)} takes ${E.board.fmt(cb)}; ${E.label(pb)} goes to the Reserves Box.`);
+  if (editSetupDraft(app, d, positions)) app.toast(ca ? `Swapped ${E.label(pa)} and ${E.label(pb)}.` : `${E.label(pa)} takes ${E.board.fmt(cb)}; ${E.label(pb)} goes to the Reserves Box.`);
 }
 
 export function matchClick(app: App, c: Coord): boolean {
@@ -275,23 +315,15 @@ export function matchClick(app: App, c: Coord): boolean {
       // the Reserves Box takes the square and the other goes to the Reserves Box). Click the selected player again to
       // deselect it; hold Shift (or ⌘) while clicking to select another player without swapping.
       const sel = app.player(app.st.selected);
-      const swap = !mods.select && sel && sel.team === d.team && sel.id !== occ.id && (d.kind === 'setup' || d.kind === 'solidDefence' || d.kind === 'dwarfenWisdom');
+      const swap = !mods.select && sel && sel.id !== occ.id &&
+        (d.kind === 'setup' || d.kind === 'solidDefence' || d.kind === 'dwarfenWisdom') &&
+        draftPlayerEligible(g, d, sel.id) && draftPlayerEligible(g, d, occ.id);
       if (swap) {
         swapInDraft(app, d, sel.id, occ.id);
         return true;
       }
       app.set({ selected: app.st.selected === occ.id ? null : occ.id });
       return true;
-    }
-    // V5.5: Quick Snap / Alert Defence: clicking a moved player's original square puts them back (undoes the move).
-    if (d.kind === 'quickSnap' && !occ) {
-      const sel = app.player(app.st.selected);
-      if (sel && sel.team === d.team && sel.pos && sel.pos.x === c.x && sel.pos.y === c.y && sel.id in d.positions) {
-        delete d.positions[sel.id];
-        app.emit();
-        app.toast(`${E.label(sel)} back in ${E.board.fmt(c)}.`);
-        return true;
-      }
     }
     const sel = app.player(app.st.selected);
     if (!sel || sel.team !== d.team) {
@@ -306,10 +338,18 @@ export function matchClick(app: App, c: Coord): boolean {
     app.st.kickDraft = k;
     const kicking = m.kicking as TeamId;
     if (occ && occ.team === kicking) {
+      if (!E.kickerCandidates(g, kicking).some(p => p.id === occ.id)) {
+        app.toast('Nominate a kicking player who is on the pitch, not on the Line of Scrimmage and not in a Wide Zone (unless there is no other option, p.47).', 'error');
+        return true;
+      }
+      if (k.kicker !== occ.id) k.useKick = E.hasSkill(occ, 'kick');
       k.kicker = occ.id;
-      k.useKick = E.hasSkill(occ, 'kick');
     } else if (E.inOwnHalf(other(kicking), c)) k.target = { ...c };
-    else app.toast(E.isSevens(g) ? "Sevens: place the kick in the receiving team's area, between its End Zone and its Line of Scrimmage — not in No Man's Land." : "Place the kick in the opponent's half (p.47).", 'error');
+    else {
+      app.toast(E.isSevens(g) ? "Sevens: place the kick in the receiving team's area, between its End Zone and its Line of Scrimmage — not in No Man's Land." : "Place the kick in the opponent's half (p.47).", 'error');
+      return true;
+    }
+    app.dismissStaleError();
     app.emit();
     return true;
   }
@@ -324,41 +364,53 @@ function alertDefence(g: GameState): boolean {
 
 /** Why a player of the drafting team may not go to square c (null = allowed). Same rules for clicks and drags. */
 export function setupDropReason(app: App, d: SetupDraft, playerId: string, c: Coord): string | null {
+  if (!draftPlayerEligible(app.game, d, playerId)) {
+    if (d.kind === 'swarming') return 'Swarming: only available Linemen in the Reserves Box can be set up now.';
+    if (d.kind === 'solidDefence') return 'Solid Defence: only Open players on the pitch can be set up again.';
+    if (d.kind === 'dwarfenWisdom') return 'Dwarfen Wisdom: only players on the pitch can be set up again.';
+    return 'This player is unavailable for set-up this Drive.';
+  }
   const occ = E.playerAt(app.displayGame(), c);
   if (occ && occ.id !== playerId) return 'That square is occupied.';
   if (d.kind === 'swarming') {
-    const p = E.findPlayer(app.game, playerId);
-    if (!p || p.location !== 'reserves' || !p.keywords.includes('Lineman')) return 'Swarming: only Lineman players from the Reserves Box can be set up now (p.155).';
     const ph = app.game.match?.pendingPhase;
     const placed = Object.keys(d.positions).filter((id) => d.positions[id] && id !== playerId).length;
     if (ph?.type === 'swarming' && placed >= ph.max) return `Swarming: at most ${ph.max} more Linemen (D3 rolled).`;
   }
-  // V5.5: Alert Defence / Quick Snap / Solid Defence / Dwarfen Wisdom move a limited number of players: a player not
-  // yet moved cannot be moved once the limit is reached (put one back first — Backspace, or its original square).
+  // A player not yet moved cannot be moved once the rearrangement limit is reached.
   const phx = app.game.match?.pendingPhase;
-  if ((d.kind === 'quickSnap' || d.kind === 'solidDefence' || d.kind === 'dwarfenWisdom') && phx && 'max' in phx) {
+  if ((d.kind === 'solidDefence' || d.kind === 'dwarfenWisdom') && phx && 'max' in phx) {
     const already = moved(app.game, d).filter((id) => id !== playerId);
     const orig = E.findPlayer(app.game, playerId)?.pos;
     const back = !!orig && orig.x === c.x && orig.y === c.y;
-    if (!back && already.length >= (phx.max as number)) return `${d.kind === 'quickSnap' ? (alertDefence(app.game) ? 'Alert Defence' : 'Quick Snap') : d.kind === 'solidDefence' ? 'Solid Defence' : 'Dwarfen Wisdom'}: at most ${phx.max} player${phx.max === 1 ? '' : 's'} — ${already.length} already moved. Put one back first (select it and press Backspace).`;
+    if (!back && already.length >= (phx.max as number)) return `${d.kind === 'solidDefence' ? 'Solid Defence' : 'Dwarfen Wisdom'}: at most ${phx.max} player${phx.max === 1 ? '' : 's'} — ${already.length} already moved. Put one back first (select it and press Backspace).`;
   }
-  if (d.kind === 'quickSnap') {
-    const from = E.findPlayer(app.game, playerId)?.pos;
-    if (!from || Math.max(Math.abs(from.x - c.x), Math.abs(from.y - c.y)) !== 1) return `${alertDefence(app.game) ? 'Alert Defence' : 'Quick Snap'}: a player moves exactly one square (p.48).`;
-  } else if (!E.inOwnHalf(d.team, c)) return E.isSevens(app.game) ? "Sevens: set up between your End Zone and your Line of Scrimmage — never in No Man's Land (Sevens p.10)." : 'Players set up in their own half (p.47).';
+  if (!E.inOwnHalf(d.team, c)) return E.isSevens(app.game) ? "Sevens: set up between your End Zone and your Line of Scrimmage — never in No Man's Land (Sevens p.10)." : 'Players set up in their own half (p.47).';
   return null;
 }
 
 function placeInDraft(app: App, d: SetupDraft, playerId: string, c: Coord) {
   app.st.selected = playerId;
+  if (d.kind === 'quickSnap') {
+    const from = app.player(playerId)?.pos;
+    const current = d.positions[playerId] ?? from;
+    if (current?.x === c.x && current.y === c.y) {
+      app.emit();
+      return;
+    }
+    const positions = { ...d.positions };
+    if (from?.x === c.x && from.y === c.y) delete positions[playerId];
+    else positions[playerId] = { ...c };
+    editSetupDraft(app, d, positions);
+    return;
+  }
   const why = setupDropReason(app, d, playerId, c);
   if (why) {
     app.emit();
     app.toast(why, 'error');
     return;
   }
-  d.positions[playerId] = { ...c };
-  app.emit();
+  editSetupDraft(app, d, { ...d.positions, [playerId]: { ...c } });
 }
 
 /**
@@ -388,25 +440,36 @@ export function matchPlace(app: App, playerId: string, c: Coord): boolean {
 export function setupRemoveSelected(app: App): boolean {
   const d = app.st.setupDraft;
   const sel = app.player(app.st.selected);
-  // V5.5: in Alert Defence / Quick Snap / Solid Defence / Dwarfen Wisdom, Backspace puts the selected player back.
-  if (d && sel && sel.team === d.team && (d.kind === 'quickSnap' || d.kind === 'solidDefence' || d.kind === 'dwarfenWisdom')) {
-    if (!(sel.id in d.positions)) return false;
-    delete d.positions[sel.id];
-    app.st.selected = null;
-    app.toast(`${E.label(sel)} back where they were.`);
+  if (!d || !sel || sel.team !== d.team || controlledElsewhere(app, d.team)) return false;
+  if (d.kind === 'quickSnap' || d.kind === 'solidDefence' || d.kind === 'dwarfenWisdom') {
+    if (!d.positions[sel.id] || sameSquare(d.positions[sel.id], sel.pos)) return false;
+    const positions = { ...d.positions };
+    let playerId: string | undefined = sel.id;
+    let restored = 0;
+    // A swap or an edit into a vacated square can link several draft moves.
+    while (playerId) {
+      const origin: Coord | null | undefined = app.player(playerId)?.pos;
+      delete positions[playerId];
+      playerId = origin ? Object.entries(positions).find(([, to]) => sameSquare(to, origin))?.[0] : undefined;
+      restored++;
+    }
+    if (d.kind !== 'quickSnap') app.st.selected = null;
+    if (editSetupDraft(app, d, positions) && restored > 1) {
+      app.toast('Other moves that used the vacated squares were also undone.');
+    }
     return true;
   }
-  if (!d || (d.kind !== 'setup' && d.kind !== 'swarming') || !sel || sel.team !== d.team) return false;
-  if (d.kind === 'swarming') {
-    if (!(sel.id in d.positions)) return false;
-    delete d.positions[sel.id];
-    app.st.selected = null;
-    app.toast(`${E.label(sel)} back in the Reserves Box.`);
-    return true;
-  }
-  d.positions[sel.id] = null;
+  if (!app.displayGame().players.some(p => p.id === sel.id && p.location === 'pitch')) return false;
+  const positions = { ...d.positions };
   app.st.selected = null;
-  app.toast(`${E.label(sel)} moved to the Reserves Box.`);
+  if (d.kind === 'swarming') {
+    if (!positions[sel.id]) return false;
+    delete positions[sel.id];
+    if (editSetupDraft(app, d, positions)) app.toast(`${E.label(sel)} back in the Reserves Box.`);
+    return true;
+  }
+  positions[sel.id] = null;
+  if (editSetupDraft(app, d, positions)) app.toast(`${E.label(sel)} moved to the Reserves Box.`);
   return true;
 }
 
@@ -426,8 +489,9 @@ export function matchMarks(app: App): Marks {
     const geo = E.pitch();
     for (let y = geo.wide; y < geo.h - geo.wide; y++) marks.squares!.push({ c: { x: E.losColumn(d.team), y }, cls: 'los' });
     const sel = app.player(app.st.selected);
-    if (sel && sel.team === d.team) {
-      for (let x = 0; x < geo.w; x++) for (let y = 0; y < geo.h; y++) if (E.inOwnHalf(d.team, { x, y }) && !E.playerAt(app.displayGame(), { x, y })) marks.squares!.push({ c: { x, y }, cls: 'half' });
+    if (sel && draftPlayerEligible(g, d, sel.id)) {
+      const shown = app.displayGame();
+      for (let x = 0; x < geo.w; x++) for (let y = 0; y < geo.h; y++) if (E.inOwnHalf(d.team, { x, y }) && !E.playerAt(shown, { x, y })) marks.squares!.push({ c: { x, y }, cls: 'half' });
     }
   }
   if (g.phase === 'kickoff' && !m.pendingPhase) {
@@ -441,10 +505,11 @@ export function matchMarks(app: App): Marks {
     const ph = m.pendingPhase;
     marks.good = E.swarmingCandidates(g, ph.team).filter((p) => !(p.id in d.positions)).map((p) => p.id);
     const sel = app.player(app.st.selected);
-    if (sel && sel.team === ph.team) {
+    if (sel && draftPlayerEligible(g, d, sel.id) && (d.positions[sel.id] || Object.keys(swarmPositions(d)).length < ph.max)) {
       E.usePitch(g);
       const geo = E.pitch();
-      for (let x = 0; x < geo.w; x++) for (let y = 0; y < geo.h; y++) if (E.inOwnHalf(ph.team, { x, y }) && !E.playerAt(app.displayGame(), { x, y })) marks.squares!.push({ c: { x, y }, cls: 'half' });
+      const shown = app.displayGame();
+      for (let x = 0; x < geo.w; x++) for (let y = 0; y < geo.h; y++) if (E.inOwnHalf(ph.team, { x, y }) && !E.playerAt(shown, { x, y })) marks.squares!.push({ c: { x, y }, cls: 'half' });
     }
   }
   if (g.phase === 'kickoff' && m.pendingPhase?.type === 'dwarfenWisdom') {
@@ -453,12 +518,15 @@ export function matchMarks(app: App): Marks {
   }
   if (g.phase === 'kickoff' && (m.pendingPhase?.type === 'solidDefence' || m.pendingPhase?.type === 'quickSnap')) {
     const ph = m.pendingPhase;
-    marks.good = g.players.filter((p) => p.team === ph.team && p.location === 'pitch' && E.isOpen(g, p)).map((p) => p.id);
+    const limitReached = ph.type === 'quickSnap' && !!d && moved(g, d).length >= ph.max;
+    const canMove = (id: string) => !limitReached || !!d?.positions[id];
+    marks.good = g.players.filter((p) => p.team === ph.team && p.location === 'pitch' && canMove(p.id) && E.isOpen(g, p)).map((p) => p.id);
     const sel = app.player(app.st.selected);
-    const shown = app.displayGame();
-    if (sel && sel.team === ph.team && ph.type === 'quickSnap' && sel.pos) {
-      const orig = E.findPlayer(g, sel.id)?.pos as Coord;
+    if (sel?.pos && ph.type === 'quickSnap' && marks.good.includes(sel.id)) {
+      const orig = sel.pos;
+      const shown = app.displayGame();
       for (const n of E.board.neighbours(orig)) if (!E.playerAt(shown, n)) marks.squares!.push({ c: n, cls: 'choice' });
+      if (d?.positions[sel.id] && !E.playerAt(shown, orig)) marks.squares!.push({ c: orig, cls: 'choice', label: '↶' });
     }
   }
   return marks;
@@ -680,6 +748,7 @@ export function renderMatchPanel(app: App): HTMLElement | null {
       card.appendChild(h('p', { class: 'big' }, `${name('A')} ${g.teams.A.score} – ${g.teams.B.score} ${name('B')}`));
       const summary = r?.penalties ? ` on penalties (${r.penalties.A} – ${r.penalties.B})` : m.half === 3 ? ' after extra time' : '';
       card.appendChild(h('p', null, r?.winner ? `${name(r.winner)} win${summary}.` : 'A draw.'));
+      if (r?.concession) card.appendChild(h('p', { class: 'small', id: 'concession-result' }, `${name(r.concession.team)} conceded without penalty.`));
       if (m.kind === 'league') card.appendChild(renderPostGame(app));
       if (m.kind !== 'league') card.appendChild(h('p', { class: 'small muted' }, 'Tournament and Exhibition teams do not earn Star Player Points.'));
       card.appendChild(h('div', { class: 'btnrow' }, h('button', { class: 'btn', id: 'fulltime-new', onclick: () => app.set({ screen: 'newMatch', quickEdit: undefined, setupMode: m.kind === 'league' ? 'league' : m.allStar ? 'allstar' : m.options.play ?? 'exhibition', teamKind: m.kind === 'league' ? 'league' : m.options.play ?? 'exhibition', teamFormat: E.isSevens(g) ? 'sevens' : 'standard' }) }, 'New match'), h('button', { class: 'btn ghost', onclick: () => app.set({ screen: 'home' }) }, 'Home')));
@@ -715,8 +784,10 @@ export function matchStepBar(app: App): HTMLElement | null {
       const errors = E.validateDriveSetup(shown, t).filter((i) => i.level === 'error').length;
       return bar(
         `Set-up: ${on} on the pitch${errors ? ` — ${errors} problem${errors === 1 ? '' : 's'} (see the panel)` : ' — legal'}.`,
-        btn('Default formation', 'tray-default-formation', () => { d.positions = E.defaultFormation(g, t); app.emit(); }),
+        btn('Default formation', 'tray-default-formation', () => editSetupDraft(app, d, E.defaultFormation(g, t))),
+        btn('Undo last move', 'tray-undo-setup-move', () => undoMatchSetupMove(app), { disabled: !d.moveHistory?.length }),
         btn('Confirm set-up', 'tray-confirm-setup', () => app.runSimple({ kind: 'setupTeam', team: t, positions: { ...d.positions } }), { primary: true }),
+        concedeButton(app, t, 'tray-concede'),
       );
     }
     case 'kickoff': {
@@ -727,7 +798,8 @@ export function matchStepBar(app: App): HTMLElement | null {
         const n = Object.keys(swarmPositions(d)).length;
         return bar(
           `Swarming: ${n} of up to ${ph.max} more Linemen placed (select one in the Reserves Box, then a square).`,
-          btn('Place them for me', 'tray-swarming-default', () => { d.positions = { ...E.defaultSwarming(g, ph.team) }; app.emit(); }),
+          btn('Place them for me', 'tray-swarming-default', () => editSetupDraft(app, d, E.defaultSwarming(g, ph.team))),
+          btn('Undo last move', 'tray-undo-swarming-move', () => undoMatchSetupMove(app), { disabled: !d.moveHistory?.length }),
           btn(n ? 'Confirm' : 'Confirm (none)', 'tray-confirm-swarming', () => app.runSimple({ kind: 'swarming', positions: swarmPositions(d) }), { primary: true }),
         );
       }
@@ -738,6 +810,7 @@ export function matchStepBar(app: App): HTMLElement | null {
         const sd = ph.type !== 'quickSnap';
         return bar(
           `${ph.type === 'dwarfenWisdom' ? 'Dwarfen Wisdom' : ph.type === 'solidDefence' ? 'Solid Defence' : alertDefence(g) ? 'Alert Defence' : 'Quick Snap'}: ${n} of ${ph.max} players ${sd ? 'set up again' : 'moved'}.`,
+          btn('Undo last move', 'tray-undo-event-move', () => undoMatchSetupMove(app), { disabled: !d.moveHistory?.length }),
           btn(n ? 'Confirm' : 'Confirm (no changes)', 'tray-confirm-event', () => {
             const pos: Record<string, Coord> = {};
             for (const id of moved(g, d)) pos[id] = d.positions[id] as Coord;
@@ -751,6 +824,7 @@ export function matchStepBar(app: App): HTMLElement | null {
       return bar(
         `Kick-off: click the kicker${kicker ? ` (${E.label(kicker)})` : ''}, then the target square${k.target ? ` (${E.board.fmt(k.target)})` : ''}.`,
         btn('Kick off!', 'tray-kickoff', () => app.runSimple({ kind: 'kickoff', kicker: k.kicker as string, target: k.target as Coord, useKick: k.useKick }), { primary: true, disabled: !k.kicker || !k.target }),
+        m.kicking ? concedeButton(app, m.kicking, 'tray-concede') : null,
       );
     }
     case 'play':
@@ -767,6 +841,23 @@ export function matchStepBar(app: App): HTMLElement | null {
 function issuesList(issues: Array<{ level: string; text: string }>) {
   if (!issues.length) return h('p', { class: 'small good' }, '✓ This set-up is legal.');
   return h('ul', { class: 'issues small' }, issues.map((i) => h('li', { class: i.level === 'error' ? 'bad' : 'warn' }, i.text)));
+}
+
+function concedeButton(app: App, team: TeamId, id: string): HTMLElement | null {
+  const g = app.game;
+  const input = { kind: 'concedeWithoutPenalty', team } as const;
+  if (controlledElsewhere(app, team) || E.matchInputReason(g, input)) return null;
+  return h('button', { class: 'btn small danger', id, onclick: () => {
+    const winner = other(team);
+    app.set({ modal: {
+      kind: 'confirm',
+      title: 'Concede Without Penalty',
+      text: `${g.teams[team].name} cannot field three players. End the match with a ${Math.max(2, g.teams[winner].score)}–0 win for ${g.teams[winner].name}?`,
+      yes: 'Concede Without Penalty',
+      danger: true,
+      onYes: () => app.runSimple(input),
+    } });
+  } }, 'Concede Without Penalty');
 }
 
 function renderSetup(app: App, card: HTMLElement) {
@@ -802,9 +893,11 @@ function renderSetup(app: App, card: HTMLElement) {
     h(
       'div',
       { class: 'btnrow' },
-      h('button', { class: 'btn', onclick: () => { d.positions = E.defaultFormation(g, t); app.emit(); } }, 'Default formation'),
-      h('button', { class: 'btn ghost', onclick: () => { for (const id of Object.keys(d.positions)) d.positions[id] = null; app.emit(); } }, 'Clear'),
+      h('button', { class: 'btn', onclick: () => editSetupDraft(app, d, E.defaultFormation(g, t)) }, 'Default formation'),
+      h('button', { class: 'btn ghost', onclick: () => editSetupDraft(app, d, Object.fromEntries(Object.keys(d.positions).map(id => [id, null]))) }, 'Clear'),
+      h('button', { class: 'btn', disabled: !d.moveHistory?.length, onclick: () => undoMatchSetupMove(app) }, 'Undo last move'),
       h('button', { class: 'btn primary', id: 'confirm-setup', onclick: () => app.runSimple({ kind: 'setupTeam', team: t, positions: { ...d.positions } }) }, 'Confirm set-up'),
+      concedeButton(app, t, 'concede-without-penalty'),
     ),
   );
   card.appendChild(h('p', { class: 'small muted' }, 'Confirming asks the rules engine to check the set-up; an illegal set-up is rejected with the reason and nothing changes.'));
@@ -833,7 +926,10 @@ function renderKickoff(app: App, card: HTMLElement) {
   card.appendChild(h('p', null, 'Kicker: ', h('b', null, kicker ? E.label(kicker) : '—'), ' · Target: ', h('b', null, k.target ? E.board.fmt(k.target) : '—')));
   if (kicker && E.hasSkill(kicker, 'kick')) card.appendChild(h('label', { class: 'small check' }, h('input', { type: 'checkbox', checked: k.useKick, onchange: (e: Event) => { k.useKick = (e.target as HTMLInputElement).checked; app.emit(); } }), ' Use Kick: Deviate D3 instead of D6 (p.130)'));
   card.appendChild(
-    h('button', { class: 'btn primary', id: 'kickoff-btn', disabled: !k.kicker || !k.target, onclick: () => app.runSimple({ kind: 'kickoff', kicker: k.kicker as string, target: k.target as Coord, useKick: k.useKick }) }, 'Kick off!'),
+    h('div', { class: 'btnrow' },
+      h('button', { class: 'btn primary', id: 'kickoff-btn', disabled: !k.kicker || !k.target, onclick: () => app.runSimple({ kind: 'kickoff', kicker: k.kicker as string, target: k.target as Coord, useKick: k.useKick }) }, 'Kick off!'),
+      concedeButton(app, kicking, 'concede-without-penalty'),
+    ),
   );
 }
 
@@ -875,8 +971,9 @@ function renderSwarming(app: App, card: HTMLElement) {
     h(
       'div',
       { class: 'btnrow' },
-      h('button', { class: 'btn ghost', id: 'swarming-default', onclick: () => { d.positions = { ...E.defaultSwarming(g, ph.team) }; app.emit(); } }, 'Place them for me'),
-      h('button', { class: 'btn ghost', onclick: () => { d.positions = {}; app.emit(); } }, 'Clear'),
+      h('button', { class: 'btn ghost', id: 'swarming-default', onclick: () => editSetupDraft(app, d, E.defaultSwarming(g, ph.team)) }, 'Place them for me'),
+      h('button', { class: 'btn ghost', disabled: !n, onclick: () => editSetupDraft(app, d, {}) }, 'Clear'),
+      h('button', { class: 'btn', disabled: !d.moveHistory?.length, onclick: () => undoMatchSetupMove(app) }, 'Undo last move'),
       h('button', { class: 'btn primary', id: 'confirm-swarming', onclick: () => app.runSimple({ kind: 'swarming', positions: swarmPositions(d) }) }, n ? `Confirm ${n} more Linemen` : 'Confirm (no extra players)'),
     ),
   );
@@ -910,7 +1007,8 @@ function renderEventSetup(app: App, card: HTMLElement) {
     h(
       'div',
       { class: 'btnrow' },
-      h('button', { class: 'btn ghost', onclick: () => { d.positions = {}; app.emit(); } }, 'Undo changes'),
+      h('button', { class: 'btn', disabled: !d.moveHistory?.length, onclick: () => undoMatchSetupMove(app) }, 'Undo last move'),
+      h('button', { class: 'btn ghost', disabled: !n, onclick: () => editSetupDraft(app, d, {}) }, 'Undo changes'),
       h(
         'button',
         {

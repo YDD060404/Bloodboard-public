@@ -67,6 +67,18 @@ export const CHAR_MAX: Record<CharKey, number> = { ma: 9, st: 8, ag: 1, pa: 1, a
 export const CHAR_MIN: Record<CharKey, number> = { ma: 1, st: 1, ag: 6, pa: 6, av: 3 };
 export const CHAR_LABEL: Record<CharKey, string> = { ma: 'MA', st: 'ST', ag: 'AG', pa: 'PA', av: 'AV' };
 
+/** Lasting Injury table (p.67). The coach keeps the rolled characteristic even at its limit. */
+export function lastingInjuryCharacteristic(face: number): CharKey {
+  if (!Number.isInteger(face) || face < 1 || face > 6) throw new Error('Lasting Injury requires a D6 result from 1 to 6.');
+  return (['av', 'av', 'ma', 'pa', 'ag', 'st'] as const)[face - 1];
+}
+
+export function worsenedCharacteristic(char: CharKey, before: number | null): number | null {
+  if (before === null) return null;
+  if (char === 'ag' || char === 'pa') return before < CHAR_MIN[char] ? before + 1 : before;
+  return before > CHAR_MIN[char] ? before - 1 : before;
+}
+
 /** Characteristic Improvement Table (p.97), D8 → characteristics the coach may improve. */
 export const CHAR_TABLE: Record<number, CharKey[]> = {
   1: ['av'],

@@ -15,7 +15,7 @@
  */
 import { fmt, inBounds, key, neighbours } from './board';
 import { ActionStop, Ctx } from './context';
-import { jumpedSquare, maxRushes, moveStep } from './move';
+import { jumpedSquare, maxRushes, movePath } from './move';
 import { gated } from './skills';
 import { canUse, ffbParity, heldInPlace, hasTackleZone, isOpen, label, markersOf, pitchPlayers, playerAt } from './state';
 import type { Activation, Coord, PathStep, Player, TeamId } from './types';
@@ -96,7 +96,7 @@ function freeMove(ctx: Ctx, p: Player, path: PathStep[], duringDumpOff: boolean,
   const limit = path.reduce((cost, step) => cost + (step.kind === 'step' ? 1 : 2), 0);
   const tmp: Activation = { playerId: p.id, action: 'move', maUsed: Math.max(0, p.ma - limit), rushesUsed: maxRushes(p), blocksDone: 0, ballActionDone: false, proUsed: true, stallingCandidate: false, over: false };
   try {
-    for (const st of path) moveStep(ctx, p, tmp, st, { noPickup: true, reactionMove: ffbParity(ctx.s, 4), reactionPasserId });
+    movePath(ctx, p, tmp, path, { noPickup: true, reactionMove: ffbParity(ctx.s, 4), reactionPasserId });
   } catch (e) {
     if (e instanceof ActionStop) {
       if (!duringDumpOff && !ffbParity(ctx.s, 6)) return false;

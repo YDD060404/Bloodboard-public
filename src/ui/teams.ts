@@ -1,9 +1,6 @@
-import { inducementArtIcon } from './inducement-art';
-import { skillArtIcon } from './skill-art';
-import { starArtIcon } from './star-art';
 /**
  * Saved teams and the New Match screen, by mode (V5 step 6):
- *  - League: flexible team state, Star Player Points and advancement (11-a-side);
+ *  - League: saved progression using Star Player Points (11-a-side) or random skills (Sevens);
  *  - Tournament: Matched Play teams — the Team Draft Budget and Skill Points by Tier (rulebook pp.110-113, Sevens
  *    Spike! 22 pp.18-19); 11-a-side or Sevens;
  *  - Exhibition: drafted teams without purchased skills (pp.114-117); 11-a-side or Sevens.
@@ -13,13 +10,17 @@ import { starArtIcon } from './star-art';
  */
 import type { App, TeamCat, TeamFormat } from './app';
 import { h } from './dom';
+import { inducementArtIcon } from './inducement-art';
 import { E, type MatchKind, type Roster, type TeamDef, type TeamPlayerDef } from './engine-global';
 import { quickDraft, quickSevens } from './matchui';
 import { skillChips } from './panels';
-import { advanceButton } from './advance';
+import { skillArtIcon } from './skill-art';
+import { advanceButton, leagueDie } from './advance';
 import { loadSetup } from './setupPrefs';
+import { starArtIcon } from './star-art';
 
 export const teamCache = new Map<string, TeamDef>();
+const teamWrites = new Map<string, Promise<void>>();
 let loadedOnce = false;
 let loading = false;
 
@@ -59,7 +60,7 @@ export const formatOf = (t: TeamDef): TeamFormat => (t.variant === 'sevens' ? 's
 /** The engine match kind of a mode (Tournament and Exhibition teams are drafted teams). */
 export const matchKindOf = (c: TeamCat): MatchKind => (c === 'league' ? 'league' : 'tournament');
 /** "Sevens Tournament", "11-a-side Exhibition", "League". */
-export const modeLabel = (c: TeamCat, f: TeamFormat): string => (c === 'league' ? 'League' : `${f === 'sevens' ? 'Sevens' : '11-a-side'} ${CAT_LABEL[c]}`);
+export const modeLabel = (c: TeamCat, f: TeamFormat): string => (c === 'league' && f === 'standard' ? 'League' : `${f === 'sevens' ? 'Sevens' : '11-a-side'} ${CAT_LABEL[c]}`);
 
 /**
  * The Tier a new Tournament team starts with: the one last chosen for the roster, else its official / stated Tier
@@ -77,7 +78,7 @@ export function rostersByName() {
 }
 
 export function teamsOfKind(kind: TeamCat, format: TeamFormat = 'standard'): TeamDef[] {
-  return [...teamCache.values()].filter((t) => catOf(t) === kind && (kind === 'league' || formatOf(t) === format)).sort((a, b) => a.name.localeCompare(b.name));
+  return [...teamCache.values()].filter((t) => catOf(t) === kind && formatOf(t) === format).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function newId(kind: TeamCat) {
@@ -88,8 +89,8 @@ function newId(kind: TeamCat) {
 function starter(kind: TeamCat, format: TeamFormat, rid: string): TeamDef {
   const play = kind === 'league' ? undefined : kind;
   const tier = kind === 'tournament' ? defaultTier(rid, format) : undefined;
-  if (format === 'sevens' && kind !== 'league') return quickSevens(rid, newId(kind), `${E.ROSTER_BY_ID[rid].name} Sevens starter`, { play, tier });
-  const d = quickDraft(rid, newId(kind), `${E.ROSTER_BY_ID[rid].name} starter`, { play, tier });
+  const d = format === 'sevens' ? quickSevens(rid, newId(kind), `${E.ROSTER_BY_ID[rid].name} Sevens starter`, { play, tier })
+    : quickDraft(rid, newId(kind), `${E.ROSTER_BY_ID[rid].name} starter`, { play, tier });
   if (kind === 'league') {
     d.kind = 'league';
     d.play = undefined;
@@ -97,16 +98,114 @@ function starter(kind: TeamCat, format: TeamFormat, rid: string): TeamDef {
   return d;
 }
 
-export async function saveTeam(app: App, t: TeamDef, announce = true) {
-  t.updatedAt = new Date().toISOString();
+// One team file is shared by the editor and the full-time card. Reads, rule
+// calculations, writes and cache publication must run in the same queue.
+async function withTeamWrite<T>(id: string, work: () => Promise<T>): Promise<T> {
+  const result = (teamWrites.get(id) ?? Promise.resolve()).then(work);
+  const settled = result.then(() => {}, () => {});
+  teamWrites.set(id, settled);
   try {
-    await app.teamStore.save(t.id, JSON.stringify(t, null, 1));
-    teamCache.set(t.id, JSON.parse(JSON.stringify(t)));
-    if (app.st.teamEdit === t) app.st.teamDirty = false;
-    if (announce) app.toast(`Saved team “${t.name}”.`);
+    return await result;
+  } finally {
+    if (teamWrites.get(id) === settled) teamWrites.delete(id);
+  }
+}
+
+async function persistTeam(app: App, t: TeamDef) {
+  const saved = { ...t, updatedAt: new Date().toISOString() };
+  await app.teamStore.save(saved.id, JSON.stringify(saved, null, 1));
+  teamCache.set(saved.id, saved);
+  return saved;
+}
+
+const queuedDrafts = new Set<TeamDef>();
+type RosterResult = (t: TeamDef) => TeamDef;
+// A saved match can reach a draft while its editor, Save button, or Undo
+// entry still holds the pre-match sheet. Keep only the updates it missed.
+const draftResults = new WeakMap<TeamDef, RosterResult[]>();
+const staleLeagueHistory = 'The saved team has different league results. Reopen it before saving this draft.';
+
+function copyRosterDraft(team: TeamDef): TeamDef {
+  const copy = structuredClone(team);
+  const pending = draftResults.get(team);
+  if (pending) draftResults.set(copy, pending);
+  return copy;
+}
+
+function withRosterResults(draft: TeamDef): TeamDef {
+  return (draftResults.get(draft) ?? []).reduce((team, apply) => apply(team), draft);
+}
+
+export async function saveTeam(app: App, t: TeamDef, announce = true) {
+  const draft = copyRosterDraft(t);
+  queuedDrafts.add(draft);
+  try {
+    await withTeamWrite(t.id, async () => {
+      const next = withRosterResults(draft);
+      const current = teamCache.get(next.id);
+      if (current && JSON.stringify(next.sppMatches ?? []) !== JSON.stringify(current.sppMatches ?? [])) {
+        throw new Error(staleLeagueHistory);
+      }
+      const saved = await persistTeam(app, next);
+      const editor = app.st.teamEdit;
+      if (editor?.id === saved.id) {
+        try {
+          const latest = withRosterResults(editor);
+          if (JSON.stringify({ ...latest, updatedAt: saved.updatedAt }) === JSON.stringify(saved)) {
+            app.st.teamEdit = latest;
+            latest.updatedAt = saved.updatedAt;
+            app.st.teamDirty = false;
+          }
+        } catch (e) {
+          app.toast((e as Error).message, 'error');
+        }
+      }
+      if (announce) app.toast(`Saved team “${saved.name}”.`);
+    });
+    return true;
   } catch (e) {
     app.toast(`Could not save the team: ${(e as Error).message}`, 'error');
+    return false;
+  } finally {
+    queuedDrafts.delete(draft);
   }
+}
+
+/** Returns null for a receipt already present in the actual team file. */
+export function saveLeagueResult<T extends { team: TeamDef }>(
+  app: App, id: string, key: string, apply: (team: TeamDef) => T,
+): Promise<T | null> {
+  return withTeamWrite(id, async () => {
+    const parsed = E.parseTeamDef(await app.teamStore.load(id));
+    if (!parsed.ok) throw new Error(parsed.errors.join(' '));
+    const result = parsed.team.sppMatches?.includes(key) ? null : apply(parsed.team);
+    const rebase: RosterResult = draft => draft.sppMatches?.includes(key) ? draft : apply(draft).team;
+    const editor = app.st.teamEdit;
+    // A paid hire must also be affordable in an open, unsaved sheet.
+    if (result && editor?.id === id && app.st.teamDirty) {
+      const draft = withRosterResults(editor);
+      if (draft.sppMatches?.includes(key)) throw new Error(staleLeagueHistory);
+      rebase(draft);
+    }
+    const saved = result ? await persistTeam(app, result.team) : parsed.team;
+    if (!result) teamCache.set(id, saved);
+    const live = app.st.teamEdit;
+    for (const draft of [...queuedDrafts, ...teamUndo.map(entry => entry.team), live]) {
+      if (draft?.id === id && !draft.sppMatches?.includes(key)) {
+        draftResults.set(draft, [...(draftResults.get(draft) ?? []), rebase]);
+      }
+    }
+    if (live?.id === id) {
+      try {
+        app.st.teamEdit = app.st.teamDirty ? withRosterResults(live) : structuredClone(saved);
+      } catch (e) {
+        // The coach made a conflicting edit during the disk write. Keep the
+        // draft and its pending result so correcting it and saving can retry.
+        app.toast((e as Error).message, 'error');
+      }
+    }
+    return result;
+  });
 }
 
 function deleteTeam(app: App, t: TeamDef) {
@@ -127,7 +226,7 @@ const teamUndo: Array<{ teamId: string; team: TeamDef; what: string }> = [];
 
 /** Remember the team before a routine edit, so “Undo” (⌘Z / Ctrl+Z) can put it back. */
 export function rememberTeamEdit(t: TeamDef, what: string): void {
-  teamUndo.push({ teamId: t.id, team: JSON.parse(JSON.stringify(t)) as TeamDef, what });
+  teamUndo.push({ teamId: t.id, team: copyRosterDraft(t), what });
   if (teamUndo.length > 40) teamUndo.shift();
 }
 
@@ -144,8 +243,14 @@ export function undoTeamEdit(app: App): boolean {
   if (!t) return false;
   for (let i = teamUndo.length - 1; i >= 0; i--) {
     if (teamUndo[i].teamId !== t.id) continue;
-    const u = teamUndo.splice(i, 1)[0];
-    app.st.teamEdit = u.team;
+    const u = teamUndo[i];
+    try {
+      app.st.teamEdit = withRosterResults(u.team);
+    } catch (e) {
+      app.toast((e as Error).message, 'error');
+      return false;
+    }
+    teamUndo.splice(i, 1);
     app.st.teamDirty = true;
     app.st.teamSel = null;
     app.toast(`Undone: ${u.what}.`);
@@ -160,6 +265,11 @@ export function removeTeamPlayer(app: App, id: string) {
   const t = app.st.teamEdit;
   const p = t?.players.find((x) => x.id === id);
   if (!t || !p) return;
+  if (t.kind === 'league' && t.variant === 'sevens' &&
+      (t.sevensLeague?.pending || (t.sevensLeague?.matches.length && !t.sevensLeague.redraft))) {
+    app.toast('Sevens League players cannot be dismissed between fixtures.', 'error');
+    return;
+  }
   const partner = p.star ? E.STAR_BY_ID[p.star]?.pair : undefined;
   const pair = partner ? t.players.find((x) => x.star === partner) : undefined;
   const what = `remove #${p.number} ${p.name}${pair ? ` and #${pair.number} ${pair.name}` : ''}`;
@@ -201,7 +311,7 @@ function field(label: string, control: HTMLElement, hint?: string) {
 export function renderTeams(app: App): HTMLElement {
   if (!loadedOnce) void refreshTeams(app);
   const kind = app.st.teamKind;
-  const format: TeamFormat = kind === 'league' ? 'standard' : app.st.teamFormat;
+  const format: TeamFormat = app.st.teamFormat;
   const label = modeLabel(kind, format);
   const list = teamsOfKind(kind, format);
   const t = app.st.teamEdit;
@@ -248,7 +358,7 @@ export function renderTeams(app: App): HTMLElement {
           onclick: () =>
             guardLeave(app, () => {
               const r = E.ROSTER_BY_ID[rosterPick];
-              const sev = format === 'sevens' && kind !== 'league';
+              const sev = format === 'sevens';
               const nt = E.newTeamDef(matchKindOf(kind), r.id, `New ${r.name}${sev ? ' Sevens' : ''} team`, newId(kind), sev ? 'sevens' : undefined);
               if (kind !== 'league') nt.play = kind;
               if (kind === 'tournament') {
@@ -296,7 +406,7 @@ export function renderTeams(app: App): HTMLElement {
     ),
     h('div', { class: 'btnrow' }, h('button', { class: 'btn', id: 'teams-play', onclick: () => guardLeave(app, () => app.set({ screen: 'newMatch', setupMode: kind, quickEdit: undefined })) }, 'Play a match →'), h('button', { class: 'btn ghost', onclick: () => guardLeave(app, () => app.set({ screen: 'home', teamEdit: null })) }, '← Home')),
   );
-  const right = t ? teamEditor(app, t) : h('div', { class: 'card' }, h('p', { class: 'muted' }, 'Choose a team on the left, or create one.'), kind === 'league' ? leagueNote() : kind === 'tournament' ? tournamentNote(format) : format === 'sevens' ? sevensNote() : templateNote());
+  const right = t ? teamEditor(app, t) : h('div', { class: 'card' }, h('p', { class: 'muted' }, 'Choose a team on the left, or create one.'), kind === 'league' ? (format === 'sevens' ? sevensNote() : leagueNote()) : kind === 'tournament' ? tournamentNote(format) : format === 'sevens' ? sevensNote() : templateNote());
   return h('div', { class: 'teamsscreen' }, left, right);
 }
 
@@ -306,9 +416,7 @@ export function modeSwitch(app: App, kind: TeamCat, format: TeamFormat, go: (k: 
     'div',
     { class: 'modeswitch' },
     h('div', { class: 'seg' }, (['league', 'tournament', 'exhibition'] as TeamCat[]).map((k) => h('button', { class: `segbtn ${k === kind ? 'on' : ''}`, id: `${prefix}-cat-${k}`, onclick: () => go(k, format) }, CAT_LABEL[k]))),
-    kind === 'league'
-      ? h('p', { class: 'small muted' }, 'League teams are 11-a-side. Sevens League play (Spike! 22 pp.14-17) is not in the app yet.')
-      : h('div', { class: 'seg small' }, (['standard', 'sevens'] as TeamFormat[]).map((f) => h('button', { class: `segbtn ${f === format ? 'on' : ''}`, id: `${prefix}-format-${f}`, onclick: () => go(kind, f) }, FORMAT_LABEL[f]))),
+    h('div', { class: 'seg small' }, (['standard', 'sevens'] as TeamFormat[]).map((f) => h('button', { class: `segbtn ${f === format ? 'on' : ''}`, id: `${prefix}-format-${f}`, onclick: () => go(kind, f) }, FORMAT_LABEL[f]))),
   );
 }
 
@@ -355,7 +463,7 @@ export function sevensNote() {
       h('li', null, `Team Re-rolls ${d.rerollCost / 1000}k each; Assistant Coaches and Cheerleaders ${d.assistantCost / 1000}k each (max ${d.maxAssistants} each); an Apothecary ${d.apothecaryCost / 1000}k if the roster allows one; Dedicated Fans ${d.minFans}-${d.maxFans} (${d.fanCost / 1000}k per step above 1).`),
       h('li', null, 'One Lineman is the Veteran: MA −1, and once per game it may re-roll a failed pick-up, catch or Pass, or block dice that would Knock it Down.'),
     ),
-    h('p', { class: 'muted' }, 'Sevens matches: 20 × 11 pitch, 7 players a side, 6 Turns a half, the Sevens Kick-off, Injury and Argue the Call tables (docs/SEVENS_RULES.md). Sevens League advancement is not implemented; Sevens teams buy the Sevens Inducements (Spike! 22 p.14) in the team builder.'),
+    h('p', { class: 'muted' }, 'Sevens matches: 20 × 11 pitch, 7 players a side, 6 Turns a half, the Sevens Kick-off, Injury and Argue the Call tables (docs/SEVENS_RULES.md). Sevens League teams buy inducements before each fixture and advance one player after each game (Spike! 22 pp.14–17).'),
   );
 }
 
@@ -363,7 +471,7 @@ function leagueNote() {
   return h(
     'p',
     { class: 'small muted' },
-    'League teams are flexible: change any player’s characteristics and skills, mark injured players as unavailable, and set any number of re-rolls, staff and fans. No budget is enforced. V4: Star Player Points earned in League matches (and the MVP) are added after full time; “Advance” spends them by the Advancement Table (p.97). Winnings, injuries, hiring and standings are not part of this app.',
+    'League teams can edit player profiles, availability and staff. After full time, save the match to apply Star Player Points and injuries to the team sheet. Players who must miss a game can return after their team’s next fixture. Use Advance to spend Star Player Points (p.97).',
   );
 }
 
@@ -384,6 +492,8 @@ function teamEditor(app: App, t: TeamDef): HTMLElement {
   const league = t.kind === 'league';
   const sevens = t.variant === 'sevens';
   const tournament = E.isTournamentTeam(t);
+  const sevensLeague = league && sevens;
+  const lockedStaff = sevensLeague && !!t.sevensLeague?.matches.length && !t.sevensLeague.redraft;
   const T = E.draftTemplate(t);
   const issues = E.validateTeamDef(t);
   const cost = E.teamCost(t);
@@ -402,6 +512,8 @@ function teamEditor(app: App, t: TeamDef): HTMLElement {
       teamCache.has(t.id) ? h('button', { class: 'btn ghost danger', onclick: () => deleteTeam(app, t) }, 'Delete team') : null,
     ),
   );
+  if (sevensLeague && t.sevensLeague?.pending) return h('div', { class: 'card' }, head,
+    h('p', { class: 'small' }, 'Finish this team’s pending fixture on its saved match’s post-game screen before editing it.'));
   const settings = h(
     'div',
     { class: 'grid3' },
@@ -411,7 +523,7 @@ function teamEditor(app: App, t: TeamDef): HTMLElement {
       h(
         'select',
         {
-          disabled: !league && t.players.length > 0,
+          disabled: (!league || sevens) && t.players.length > 0,
           title: !league && t.players.length ? 'Remove the players to change the roster' : '',
           onchange: (e: Event) => {
             const id = (e.target as HTMLSelectElement).value;
@@ -426,7 +538,7 @@ function teamEditor(app: App, t: TeamDef): HTMLElement {
             touch();
           },
         },
-        league ? h('option', { value: '' }, '— custom —') : null,
+        league && !sevens ? h('option', { value: '' }, '— custom —') : null,
         rostersByName().map((x) => h('option', { value: x.id, selected: t.rosterId === x.id }, x.name)),
       ),
     ),
@@ -505,13 +617,37 @@ function teamEditor(app: App, t: TeamDef): HTMLElement {
         )
       : null,
     field('Colours', h('span', { class: 'btnrow tight' }, h('input', { type: 'color', value: t.color, onchange: (e: Event) => { t.color = (e.target as HTMLInputElement).value; touch(); } }), h('input', { type: 'color', value: t.accent, onchange: (e: Event) => { t.accent = (e.target as HTMLInputElement).value; touch(); } }))),
-    field('Team Re-rolls', num(t.rerolls, 0, league ? 20 : T.maxRerolls, (v) => { t.rerolls = v; touch(); }), sevens ? `${E.SEVENS_DRAFT.rerollCost / 1000}k each (Sevens)` : r ? `${(r.rerollCost / 1000).toFixed(0)}k each` : undefined),
-    field('Apothecary', h('input', { type: 'checkbox', checked: t.apothecary, disabled: !league && !!r && !r.apothecary, onchange: (e: Event) => { t.apothecary = (e.target as HTMLInputElement).checked; touch(); } }), r && !r.apothecary ? 'not available to this roster' : undefined),
-    field('Assistant Coaches', num(t.assistantCoaches, 0, league ? 20 : T.maxAssistants, (v) => { t.assistantCoaches = v; touch(); }), league ? undefined : `${T.assistantCost / 1000}k each`),
-    field('Cheerleaders', num(t.cheerleaders, 0, league ? 20 : T.maxCheerleaders, (v) => { t.cheerleaders = v; touch(); }), league ? undefined : `${T.cheerleaderCost / 1000}k each`),
-    field('Dedicated Fans', num(t.dedicatedFans, league ? 0 : fr.min, league ? 20 : fr.max, (v) => { t.dedicatedFans = v; touch(); }), tournament ? `from 0 (Matched Play), ${T.fanCost / 1000}k each` : undefined),
+    field('Team Re-rolls', num(t.rerolls, 0, league && !sevens ? 20 : T.maxRerolls, (v) => { t.rerolls = v; touch(); }, lockedStaff), sevens ? `${E.SEVENS_DRAFT.rerollCost / 1000}k each (Sevens)` : r ? `${(r.rerollCost / 1000).toFixed(0)}k each` : undefined),
+    field('Apothecary', h('input', { type: 'checkbox', checked: t.apothecary, disabled: lockedStaff || ((!league || sevens) && !!r && !r.apothecary), onchange: (e: Event) => { t.apothecary = (e.target as HTMLInputElement).checked; touch(); } }), r && !r.apothecary ? 'not available to this roster' : undefined),
+    field('Assistant Coaches', num(t.assistantCoaches, 0, league && !sevens ? 20 : T.maxAssistants, (v) => { t.assistantCoaches = v; touch(); }, lockedStaff), league ? undefined : `${T.assistantCost / 1000}k each`),
+    field('Cheerleaders', num(t.cheerleaders, 0, league && !sevens ? 20 : T.maxCheerleaders, (v) => { t.cheerleaders = v; touch(); }, lockedStaff), league ? undefined : `${T.cheerleaderCost / 1000}k each`),
+    field('Dedicated Fans', num(t.dedicatedFans, league && !sevens ? 0 : fr.min, league && !sevens ? 20 : fr.max, (v) => { t.dedicatedFans = v; touch(); }, lockedStaff), tournament ? `from 0 (Matched Play), ${T.fanCost / 1000}k each` : undefined),
   );
   const money = financePanel(t, touch);
+  if (sevensLeague && t.sevensLeague?.matches.length) {
+    const r = t.sevensLeague;
+    const draft = r.redraft;
+    const applyRedraft = async () => {
+      try {
+        const next = draft ? E.finishSevensRedraft(t) : E.startSevensRedraft(t, leagueDie);
+        const prior = teamCache.get(t.id);
+        await saveTeam(app, next, false);
+        const saved = teamCache.get(t.id);
+        if (!saved || saved === prior) return;
+        app.set({ teamEdit: JSON.parse(JSON.stringify(saved)), teamDirty: false, teamSel: null });
+      } catch (e) {
+        app.toast((e as Error).message, 'error');
+      }
+    };
+    money.appendChild(h('div', { class: 'btnrow tight' },
+      h('span', { class: 'small' }, draft
+        ? `Season ${r.season + 1} re-draft: ${E.sevensRedraftCost(t).toLocaleString()} / ${draft.budget.toLocaleString()} gp · ${draft.callUps.filter((x) => x.roll === 1).length} emergency call-ups`
+        : `Season ${r.season} · ${r.wins} wins`),
+      h('button', { class: 'btn small', onclick: () => {
+        if (draft) void applyRedraft();
+        else app.confirmModal('Start the next season’s re-draft?', 'Miss-next-game players recover, then developed players roll for emergency call-ups. Adjust the surviving roster before committing the new season.', 'Roll and start re-draft', () => void applyRedraft());
+      } }, draft ? 'Commit new season' : 'Start re-draft…')));
+  }
   const rows = t.players
     .slice()
     .sort((a, b) => a.number - b.number)
@@ -519,7 +655,7 @@ function teamEditor(app: App, t: TeamDef): HTMLElement {
   const table = h(
     'table',
     { class: 'roster' },
-    h('thead', null, h('tr', null, ['#', 'Name', 'Position', 'MA', 'ST', 'AG', 'PA', 'AV', 'Skills', league ? 'Unavailable' : sevens ? 'Veteran' : '', ...(league ? ['SPP'] : []), ''].map((c) => h('th', null, c)))),
+    h('thead', null, h('tr', null, ['#', 'Name', 'Position', 'MA', 'ST', 'AG', 'PA', 'AV', 'Skills', sevens ? 'Veteran' : league ? 'Unavailable' : '', ...(league ? [sevens ? 'Next match' : 'SPP'] : []), ''].map((c) => h('th', null, c)))),
     h('tbody', null, rows),
   );
   const add = h('div', { class: 'addplayers' });
@@ -535,7 +671,8 @@ function teamEditor(app: App, t: TeamDef): HTMLElement {
           {
             class: 'btn small',
             title: group ? `${group.text} (at most ${group.max})` : '',
-            disabled: !league && (n >= max || t.players.length >= T.maxPlayers || E.groupRoom(t, pos.id) <= 0),
+            disabled: (!league || sevens) && (n >= max || t.players.length >= T.maxPlayers || E.groupRoom(t, pos.id) <= 0) ||
+              (sevensLeague && !!t.sevensLeague?.matches.length && !t.sevensLeague.redraft),
             onclick: () => {
               const num0 = nextNumber(t);
               t.players.push(E.playerFromRoster(r, pos.id, num0, `${t.id}-p${Date.now().toString(36)}${num0}`));
@@ -550,7 +687,7 @@ function teamEditor(app: App, t: TeamDef): HTMLElement {
       );
     }
   }
-  if (league)
+  if (league && !sevens)
     add.appendChild(
       h(
         'button',
@@ -635,7 +772,7 @@ function financePanel(t: TeamDef, touch: () => void): HTMLElement {
   const presets = E.budgetsFor(t);
   const gp = (n: number) => `${n.toLocaleString('en-GB')} gp`;
   const rows: Array<[string, string, string?]> = [];
-  if (!league) {
+  if (!league || (sevens && !t.sevensLeague?.matches.length)) {
     rows.push(['Starting budget (Team Draft Budget)', gp(budget), t.budgetCustom ? 'custom rules' : sevens ? 'Spike! 22 p.8' : tournament ? 'p.110' : budget === 1_000_000 ? 'p.89' : 'p.110']);
     rows.push(['Players', gp(cost.players)]);
     rows.push(['Team Re-rolls', gp(cost.rerolls)]);
@@ -684,8 +821,8 @@ function financePanel(t: TeamDef, touch: () => void): HTMLElement {
         'div',
         { class: 'btnrow tight' },
         h('span', { class: 'small' }, 'Treasury: '),
-        h('input', { type: 'number', class: 'num wide', id: 'team-treasury', min: '0', max: '9000000', step: '5000', value: String(t.treasury ?? 0), onchange: (e: Event) => { t.treasury = Math.max(0, Math.round(Number((e.target as HTMLInputElement).value) || 0)); touch(); } }),
-        h('span', { class: 'small muted' }, 'gold the team has (p.89: what the draft did not spend). Spent on Inducements and Star Players before a match (p.94): the app takes off the Treasury gold spent when the League match starts. Winnings after a match are entered here by hand.'),
+        h('input', { type: 'number', class: 'num wide', id: 'team-treasury', min: '0', max: '9000000', step: '5000', value: String(sevens ? E.sevensLeagueTreasury(t) : t.treasury ?? 0), disabled: sevens, onchange: (e: Event) => { t.treasury = Math.max(0, Math.round(Number((e.target as HTMLInputElement).value) || 0)); touch(); } }),
+        h('span', { class: 'small muted' }, sevens ? 'Unspent draft gold plus saved post-game winnings, less spending.' : 'Gold left from the draft or received after a match. Enter winnings manually.'),
       ),
     );
   box.appendChild(h('table', { class: 'roster small moneytable' }, h('tbody', null, rows.map(([a, b, c]) => h('tr', null, h('td', null, a), h('td', { class: 'num' }, b), h('td', { class: 'muted' }, c ?? '')))))) ;
@@ -849,7 +986,7 @@ function renderInducements(t: TeamDef, r: Roster, touch: () => void): HTMLElemen
       h('summary', null, `Not on this list (${notOffered.length})`),
       h('ul', null, notOffered.map((x) => h('li', null, h('b', null, `${x.name}: `), x.why, x.kind === 'unfinished' ? h('span', { class: 'warn' }, ' (not implemented yet)') : h('span', { class: 'muted' }, ' (a rules restriction)')))),
     ),
-    h('p', { class: 'small muted' }, sevens ? 'League teams (11-a-side) buy their Inducements for one match in the pre-match step (Petty Cash and Treasury, p.94).' : 'Star Players are below. The Sports-Wizard (p.149) casts once per game between two Turns (match card). League teams buy Inducements for one match in the pre-match step (Petty Cash and Treasury, p.94).'),
+    h('p', { class: 'small muted' }, sevens ? 'League teams buy their Inducements for one match in the pre-match step (Petty Cash and Treasury, p.94).' : 'Star Players are below. The Sports-Wizard (p.149) casts once per game between two Turns (match card). League teams buy Inducements for one match in the pre-match step (Petty Cash and Treasury, p.94).'),
   );
 }
 
@@ -890,10 +1027,37 @@ function boughtSkillControl(t: TeamDef, p: TeamPlayerDef, touch: () => void): HT
   );
 }
 
+function unresolvedInjuryControl(app: App, team: TeamDef, player: TeamPlayerDef, touch: () => void) {
+  const count = player.unresolvedLastingInjuries ?? 0;
+  if (!count) return null;
+  const select = h('select', { 'aria-label': 'Missing Lasting Injury die' },
+    h('option', { value: '' }, 'Choose a die result'),
+    h('option', { value: 'roll' }, 'Roll the missing D6'),
+    ...[1, 2, 3, 4, 5, 6].map(n => h('option', { value: n }, `Recorded D6: ${n}`)));
+  const apply = h('button', { class: 'btn small', disabled: true, onclick: async () => {
+    if (!select.value || !player.unresolvedLastingInjuries) return;
+    apply.disabled = true;
+    const face = select.value === 'roll' ? leagueDie(6) : Number(select.value);
+    const key = E.lastingInjuryCharacteristic(face);
+    const before = player[key];
+    const after = E.worsenedCharacteristic(key, before);
+    Object.assign(player, { [key]: after });
+    if (--player.unresolvedLastingInjuries === 0) delete player.unresolvedLastingInjuries;
+    touch();
+    app.toast(`Lasting Injury: D6 ${face}, ${key.toUpperCase()} ${before ?? '–'} → ${after ?? '–'}.`);
+    await saveTeam(app, team, false);
+  } }, 'Apply injury die');
+  select.onchange = () => { apply.disabled = !select.value; };
+  return h('div', { class: 'legacy-injury' },
+    h('small', null, `Missing Lasting Injury dice in the old match record: ${count}.`), select, apply);
+}
+
 function playerRow(app: App, t: TeamDef, p: TeamPlayerDef, league: boolean, touch: () => void, tournament = false) {
+  const sevens = t.variant === 'sevens';
+  const editable = league && !sevens;
   const sel = app.st.teamSel === p.id;
-  const stat = (k: 'ma' | 'st' | 'ag' | 'av', min: number, max: number) => (league ? num(p[k], min, max, (v) => { p[k] = v; touch(); }) : String(k === 'ag' || k === 'av' ? `${p[k]}+` : p[k]));
-  const skillSel = league
+  const stat = (k: 'ma' | 'st' | 'ag' | 'av', min: number, max: number) => (editable ? num(p[k], min, max, (v) => { p[k] = v; touch(); }) : String(k === 'ag' || k === 'av' ? `${p[k]}+` : p[k]));
+  const skillSel = editable
     ? h(
         'select',
         {
@@ -917,6 +1081,8 @@ function playerRow(app: App, t: TeamDef, p: TeamPlayerDef, league: boolean, touc
       'td',
       null,
       p.position,
+      editable && p.nigglingInjuries ? h('div', { class: 'small' }, `Niggling injuries: ${p.nigglingInjuries}`) : null,
+      editable ? unresolvedInjuryControl(app, t, p, touch) : null,
       p.veteran ? h('span', { class: 'variant-chip', title: 'Veteran (Sevens p.13): MA −1; once per game re-roll a failed pick-up, catch or Pass, or block dice that would Knock it Down' }, 'VETERAN') : null,
       p.captain ? h('span', { class: 'variant-chip captain-chip', title: 'Team Captain (p.155): gains Pro at no cost; while on the pitch, a natural 6 on a D6 after using a Team Re-roll makes it free; must be set up if able' }, 'CAPTAIN · Pro') : null,
       p.mercenary ? mercControls(t, p, touch) : null,
@@ -939,18 +1105,23 @@ function playerRow(app: App, t: TeamDef, p: TeamPlayerDef, league: boolean, touc
         : null,
     ),
     h('td', null, stat('ma', 1, 9)),
-    h('td', null, stat('st', 1, 7)),
+    h('td', null, stat('st', 1, 8)),
     h('td', null, stat('ag', 1, 6)),
-    h('td', null, league ? num(p.pa ?? 0, 0, 6, (v) => { p.pa = v === 0 ? null : v; touch(); }) : p.pa === null ? '–' : `${p.pa}+`),
-    h('td', null, stat('av', 3, 12)),
+    h('td', null, editable ? num(p.pa ?? 0, 0, 6, (v) => { p.pa = v === 0 ? null : v; touch(); }) : p.pa === null ? '–' : `${p.pa}+`),
+    h('td', null, stat('av', 3, 11)),
     h(
       'td',
       { class: 'skillcell' },
-      league
+      editable
         ? h(
             'span',
             null,
-            p.skills.map((s) => h('button', { class: 'chip btnchip', title: 'Remove this skill', onclick: (e: Event) => { e.stopPropagation(); p.skills = p.skills.filter((x) => x !== s); touch(); } }, skillArtIcon(s.id), h('span', null, E.skillName(s)), ' ✕')),
+            p.skills.map((s) => h('button', { class: 'chip btnchip', title: 'Remove this skill', onclick: (e: Event) => {
+              e.stopPropagation();
+              p.skills = p.skills.filter(x => x !== s);
+              if (s.id === 'hatred' && p.gettingEven) p.gettingEven = p.gettingEven.filter(k => k !== s.keyword);
+              touch();
+            } }, skillArtIcon(s.id), h('span', null, E.skillName(s)), ' ✕')),
             skillSel,
           )
         : h('span', null, skillChips({ skills: p.skills } as never), tournament ? boughtSkillControl(t, p, touch) : null),
@@ -958,7 +1129,7 @@ function playerRow(app: App, t: TeamDef, p: TeamPlayerDef, league: boolean, touc
     h(
       'td',
       null,
-      league
+      editable
         ? h('input', { type: 'checkbox', checked: !!p.unavailable, title: 'Misses the next match (injury, etc.)', onchange: (e: Event) => { p.unavailable = (e.target as HTMLInputElement).checked || undefined; touch(); } })
         : t.variant === 'sevens' && p.keywords.includes('Lineman')
           ? h('input', {
@@ -978,8 +1149,8 @@ function playerRow(app: App, t: TeamDef, p: TeamPlayerDef, league: boolean, touc
             })
           : null,
     ),
-    league
-      ? h(
+    league && sevens ? h('td', null, p.unavailable ? 'Misses next game' : 'Available')
+      : league ? h(
           'td',
           { class: 'spp' },
           num(p.spp ?? 0, 0, 999, (v) => {
@@ -990,6 +1161,6 @@ function playerRow(app: App, t: TeamDef, p: TeamPlayerDef, league: boolean, touc
           advanceButton(app, t, p),
         )
       : null,
-    h('td', null, h('button', { class: 'btn small ghost', title: 'Remove this player', onclick: (e: Event) => { e.stopPropagation(); removeTeamPlayer(app, p.id); } }, '✕')),
+    h('td', null, h('button', { class: 'btn small ghost', title: 'Remove this player', disabled: sevens && league && !!t.sevensLeague?.matches.length && !t.sevensLeague.redraft, onclick: (e: Event) => { e.stopPropagation(); removeTeamPlayer(app, p.id); } }, '✕')),
   );
 }

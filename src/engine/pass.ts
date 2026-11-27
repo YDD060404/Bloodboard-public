@@ -1,6 +1,6 @@
 import { hasPrayer } from './prayers';
 import { adjacent, eq, fmt, inBounds, passRange, RANGE_LABEL, RANGE_MOD, rulerOverlaps, type PassRange } from './board';
-import { ballArrives, blastItBest, blastItOutcomes, bounce, catchAttempt, checkTouchdown, disturbingPresenceMods, scatter, scatterPath, throwIn } from './ball';
+import { ballArrives, blastItBest, blastItOutcomes, blastItStepBest, bounce, catchAttempt, checkTouchdown, disturbingPresenceMods, scatter, scatterPath, throwIn } from './ball';
 import { onTheBallPass } from './onTheBall';
 import { awardSpp } from './spp';
 import { gated } from './skills';
@@ -30,7 +30,7 @@ export interface PassInfo {
   hailMary: boolean;
 }
 
-export function passInfo(ctx: Ctx, p: Player, from: Coord, target: Coord, hailMary: boolean): PassInfo | string {
+export function passInfo(ctx: Ctx, p: Player, from: Coord, target: Coord, hailMary: boolean, bomb = false): PassInfo | string {
   if (!inBounds(target)) return 'The target square must be on the pitch.';
   if (eq(from, target)) return 'Choose a different target square.';
   let range: PassRange | null;
@@ -44,7 +44,8 @@ export function passInfo(ctx: Ctx, p: Player, from: Coord, target: Coord, hailMa
   if (ctx.s.weather === 'blizzard' && (range === 'long' || range === 'bomb')) return 'Blizzard: only Quick or Short Passes are allowed (p.46).';
   const mods: Mod[] = [];
   // Valen Swift's Working in Tandem (p.209): a Pass to the square Lucien Swift is in has no range modifier.
-  const tandem = !hailMary && p.star === 'valen' && playerAt(ctx.s, target)?.star === 'lucien' && playerAt(ctx.s, target)?.team === p.team;
+  const tandem = !hailMary && (!bomb || !ffbParity(ctx.s, 12)) && p.star === 'valen'
+    && playerAt(ctx.s, target)?.star === 'lucien' && playerAt(ctx.s, target)?.team === p.team;
   if (RANGE_MOD[range] && !tandem) mods.push({ label: hailMary ? 'Hail Mary (Long Bomb)' : RANGE_LABEL[range], value: RANGE_MOD[range] });
   const tmp = { ...p, pos: from };
   const m = markersOf(ctx.s, from, p.team).length;
@@ -94,8 +95,8 @@ export function interceptors(ctx: Ctx, thrower: Player, from: Coord, landing: Co
  * An Interception attempt by `q` (p.71). Scrappa Sorehead's Yoink! (p.207): once per game he may roll a D6 first —
  * on a 2+ he intercepts without the Agility Test.
  */
-export function interceptAttempt(ctx: Ctx, q: Player, accurate: boolean, what: string, onFail: string): boolean {
-  if (starReady(ctx.s, q, 'scrappa') && askStar(ctx, q, `roll a D6 — on a 2+ he intercepts ${what} automatically?`, 'Use Yoink! (D6 2+)', true, 'Roll to Intercept as normal')) {
+export function interceptAttempt(ctx: Ctx, q: Player, accurate: boolean, what: 'the pass' | 'the bomb', onFail: string): boolean {
+  if ((what === 'the pass' || !ffbParity(ctx.s, 12)) && starReady(ctx.s, q, 'scrappa') && askStar(ctx, q, `roll a D6 — on a 2+ he intercepts ${what} automatically?`, 'Use Yoink! (D6 2+)', true, 'Roll to Intercept as normal')) {
     const r = ctx.roll({ dice: [6], interpret: ([n]) => (n >= 2 ? 'S' : 'F'), cacheKey: 'yoink2', by: q.team, judge: (v) => (v === 'S' ? 1 : -1), prefer: (v) => v === 'F' });
     spendStar(ctx, q, `D6 ${r.faces[0]} — ${r.value === 'S' ? 'he intercepts automatically' : 'no luck: he rolls to Intercept as normal'}.`);
     if (r.value === 'S') return true;
@@ -275,10 +276,40 @@ export function performPass(ctx: Ctx, p: Player, target: Coord, hailMary: boolea
 }
 
 /**
- * Barik Farblast's Blast It! (p.195): his Hail Mary Pass scatters as usual, then he may re-roll any of the three
- * scatter dice (once). Execution only — previews use the plain scatter.
+ * Barik's Blast It! (pp.34, 195) resolves each direction and its optional re-roll before the next D8.
  */
 function blastIt(ctx: Ctx, p: Player, target: Coord): ReturnType<typeof scatter> {
+  if (!ffbParity(ctx.s, 17)) return legacyBlastIt(ctx, p, target);
+  const rule = starRuleRef(STAR_BY_ID.barik);
+  const direction = () => ctx.roll({ dice: [8], interpret: ([n]) => n, cacheKey: 'd8plain' }).value;
+  let from = target;
+  for (let step = 1; step <= 3; step++) {
+    let face = direction();
+    ctx.emit('ball', `Blast It! Scatter ${step}/3 from ${fmt(from)}: D8 ${face}.`, R.scatter, { step, from, d8: face });
+    const best = blastItStepBest(ctx.s, p, from, face, 3 - step, ctx.policy);
+    const choice = ctx.ask({
+      type: 'starRule', team: p.team, rule,
+      prompt: `Blast It! Scatter ${step}/3 from ${fmt(from)}: D8 ${face}. Keep this direction or re-roll it?`,
+      options: [{ id: 'keep', label: 'Keep this direction' }, { id: 'reroll', label: 'Re-roll this direction' }],
+      context: { star: 'barik', step, from, face, best: best.choice },
+    });
+    if (choice === 'reroll') {
+      face = direction();
+      ctx.emit('ball', `Blast It! Scatter ${step}/3 re-rolled: D8 ${face}.`, rule, { step, from, d8: face });
+    }
+    const next = scatterPath(from, [face]);
+    if ('off' in next) {
+      ctx.emit('ball', `Blast It! Scatter ${step}/3 leaves the pitch from ${fmt(next.last)}.`, R.scatter, { step, from, result: next });
+      return next;
+    }
+    ctx.emit('ball', `Blast It! Scatter ${step}/3 moves from ${fmt(from)} to ${fmt(next.land)}.`, R.scatter, { step, from, result: next });
+    from = next.land;
+  }
+  return { land: from };
+}
+
+/** Revisions through 16 recorded all three original dice and selected replacement dice as one group. */
+function legacyBlastIt(ctx: Ctx, p: Player, target: Coord): ReturnType<typeof scatter> {
   const r = ctx.roll({ dice: [8, 8, 8], interpret: (f) => f.join(','), cacheKey: 'd8x3' });
   let faces = r.faces.slice();
   const path = () => scatterPath(target, faces);

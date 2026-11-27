@@ -52,7 +52,7 @@ export function squigRage(ctx: Ctx, p: Player, blockTargets: () => Player[]): Pl
     });
     const victim = mates.find((q) => q.id === id);
     if (victim) {
-      goDown(ctx, victim, { kind: 'knockedDown', reason: 'Squig Rage', noTurnover: true });
+      goDown(ctx, victim, { kind: 'knockedDown', reason: 'Squig Rage', inflictor: p, noTurnover: true });
       return null;
     }
   }

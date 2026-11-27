@@ -143,6 +143,10 @@ export function castWizard(ctx: Ctx, input: WizardInput): void {
       if (p.stance === 'standing') goDown(ctx, p, { kind: 'knockedDown', reason: 'Fireball', betweenTurns: true, noTurnover: true, specialEffect: 'fireball' });
       else armourAndInjury(ctx, p, { kind: 'knockedDown', reason: 'Fireball', betweenTurns: true, noTurnover: true, specialEffect: 'fireball' });
     }
+    // The turn marker already advanced, but the wizard acts before that turn starts (p.149).
+    if (!dead && ffbParity(s, 9)) {
+      s.turn.stunnedAtStart = pitchPlayers(s, s.turn.active).filter((p) => p.stance === 'stunned').map((p) => p.id);
+    }
     return;
   }
   const q = findPlayer(s, input.target) as Player;

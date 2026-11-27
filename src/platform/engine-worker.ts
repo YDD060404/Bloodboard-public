@@ -176,13 +176,17 @@ function dedupe(list: PlanRequest[]): PlanRequest[] {
 
 function planJob(m: Record<string, unknown>): Record<string, unknown> {
   const t0 = Date.now();
-  const r = reqFor(m);
-  const pos = r.positions.get(String(m.position));
-  const state = pos ? pos.state : String(m.position) === 'root' ? r.ctx.root : undefined;
+  // A human draft sends a single current position directly and needs the complete trace.
+  let state = m.state as GameState | undefined;
+  if (!state) {
+    const r = reqFor(m);
+    const pos = r.positions.get(String(m.position));
+    state = pos ? pos.state : String(m.position) === 'root' ? r.ctx.root : undefined;
+  }
   if (!state) return { t: 'fail', id: m.id, message: `position ${String(m.position)} unknown to this worker`, missing: true };
   E.usePitch(state);
   const plan = E.planAction(state, m.input as never, m.opts as PlanOpts);
-  plan.traceEvents = [];
+  if (!m.state) plan.traceEvents = [];
   return { t: 'done', id: m.id, plan, leaves: plan.withTeamRerolls?.leaves ?? 0, busyMs: Date.now() - t0 };
 }
 

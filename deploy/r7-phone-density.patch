@@ -1,0 +1,451 @@
+diff --git a/src/ui/main.ts b/src/ui/main.ts
+index 5bc0dd5..59c8259 100644
+--- a/src/ui/main.ts
++++ b/src/ui/main.ts
+@@ -114,7 +114,7 @@ export function boot(root: HTMLElement): App {
+       h('section', { class: 'log' }),
+       h('nav', { class: 'phone-panes', 'aria-label': 'Match panels' },
+         ([['pitch', 'Pitch', 'board'], ['rail', 'Sideline', 'teams'], ['log', 'Action log', 'learn']] as const).map(([pane, label, icon]) =>
+-          h('button', { type: 'button', 'data-pane': pane, 'aria-pressed': String(pane === 'pitch'), onclick: () => showPhonePane(pane) }, uiIcon(icon), label))),
++          h('button', { type: 'button', 'data-pane': pane, 'aria-pressed': String(pane === 'pitch'), onclick: () => showPhonePane(pane) }, uiIcon(icon), h('span', { class: 'pane-label' }, label), pane === 'log' ? h('span', { class: 'pane-abbr' }, 'Log') : null))),
+     ),
+     h('div', { class: 'modalhost' }),
+     h('div', { class: 'toasthost' }),
+@@ -151,6 +151,25 @@ export function boot(root: HTMLElement): App {
+     if (pane === 'log' && !app.st.logOpen) app.set({ logOpen: true });
+   }
+
++  const shortField = matchMedia('(pointer: coarse) and (orientation: landscape) and (max-width: 960px), (orientation: landscape) and (max-width: 700px)');
++  const viewTools = $('.pitchtools'), fieldLegend = $('.legend');
++  const toolsHome = document.createComment('pitch tools'), legendHome = document.createComment('pitch legend');
++  viewTools.before(toolsHome);
++  fieldLegend.before(legendHome);
++  let trayDetailsOpen = false;
++  function setTrayDetails(open: boolean) {
++    trayDetailsOpen = open;
++    const tray = $('.trayhost');
++    tray.classList.toggle('all-tray-controls', open);
++    const button = tray.querySelector<HTMLButtonElement>('#tray-options');
++    if (!button) return;
++    button.setAttribute('aria-expanded', String(open));
++    button.setAttribute('aria-label', open ? 'Close action details' : 'Show action details');
++    button.textContent = open ? '×' : '•••';
++  }
++  let trayContext: App['st']['ctx'] = app.st.ctx;
++  shortField.addEventListener('change', () => { trayDetailsOpen = false; phoneMenu(false); render(); });
++
+   let phoneMenuOpen = false;
+   function phoneMenu(open: boolean) {
+     phoneMenuOpen = open;
+@@ -180,6 +199,7 @@ export function boot(root: HTMLElement): App {
+     host.appendChild(renderInspection(app, id, !!(benchHoverId || hoverPlayer)));
+   }
+   document.addEventListener('pointerdown', (ev) => {
++    if (trayDetailsOpen && !(ev.target as Element | null)?.closest('.trayhost')) setTrayDetails(false);
+     if (phoneMenuOpen && !(ev.target as Element | null)?.closest('.topbar')) phoneMenu(false);
+     if (fileMenuOpen && !(ev.target as Element | null)?.closest?.('.dropdown')) {
+       fileMenuOpen = false;
+@@ -188,6 +208,12 @@ export function boot(root: HTMLElement): App {
+   });
+
+   layout.addEventListener('keydown', ev => {
++    if (ev.key === 'Escape' && trayDetailsOpen && !app.st.modal) {
++      ev.stopPropagation();
++      setTrayDetails(false);
++      layout.querySelector<HTMLButtonElement>('#tray-options')?.focus({ preventScroll: true });
++      return;
++    }
+     if (ev.key === 'Escape' && phoneMenuOpen) {
+       ev.stopPropagation();
+       phoneMenu(false);
+@@ -197,6 +223,8 @@ export function boot(root: HTMLElement): App {
+
+   function topbar() {
+     const header = $('.topbar');
++    if (viewTools.parentNode !== toolsHome.parentNode) toolsHome.after(viewTools);
++    if (fieldLegend.parentNode !== legendHome.parentNode) legendHome.after(fieldLegend);
+     clear(header);
+     const st = app.st;
+     header.appendChild(h('button', { class: 'brand linkbtn', title: 'Home', onclick: () => { phoneMenu(false); app.set({ screen: 'home', modal: null }); } }, uiIcon('exhibition'), h('div', null, h('div', { class: 'title' }, 'Bloodboard Unified'), h('div', { class: 'subtitle' }, `Browser edition · ${E.BUILD_FINGERPRINT.version}`))));
+@@ -206,7 +234,7 @@ export function boot(root: HTMLElement): App {
+     // Regular commands dismiss the phone menu. The File button opens its own submenu.
+     t.addEventListener('click', ev => {
+       const b = (ev.target as Element).closest('button');
+-      if (b && b.id !== 'file-menu-btn') phoneMenu(false);
++      if (b && b.id !== 'file-menu-btn' && !b.closest('.field-view-options')) phoneMenu(false);
+     }, true);
+     t.addEventListener('change', () => phoneMenu(false));
+     const nav = h(
+@@ -271,6 +299,7 @@ export function boot(root: HTMLElement): App {
+       Object.entries(arenaNames).map(([value, title]) => h('option', { value, selected: value === st.arena }, title)));
+     menu.appendChild(h('label', { class: 'arena-control' }, uiIcon('stadium'), ground));
+     t.appendChild(menu);
++    if (shortField.matches) t.appendChild(h('div', { class: 'field-view-options' }, viewTools, fieldLegend));
+   }
+
+   function goSetup() {
+@@ -397,6 +426,8 @@ export function boot(root: HTMLElement): App {
+     dockDugouts();
+     topbar();
+     const onBoard = app.st.screen === 'board';
++    layout.classList.toggle('on-board', onBoard);
++    if (!onBoard || trayContext !== app.st.ctx) { trayDetailsOpen = false; trayContext = app.st.ctx; }
+     $('.boardscreen').style.display = onBoard ? '' : 'none';
+     if (!onBoard && $('.boardscreen').dataset.mobilePane !== 'pitch') showPhonePane('pitch');
+     $('.boardscreen').classList.toggle('log-collapsed', !app.st.logOpen);
+@@ -409,11 +440,22 @@ export function boot(root: HTMLElement): App {
+     } else {
+       if (app.st.ctx.kind === 'match') ensureDraft(app);
+       const sw = $('.scorewrap');
++      const focusedScoreControl = sw.contains(document.activeElement) ? document.activeElement?.id : '';
+       clear(sw);
+       sw.appendChild(renderScoreboard(app));
++      if (focusedScoreControl) document.getElementById(focusedScoreControl)?.focus({ preventScroll: true });
+       const tray = $('.trayhost');
++      const focusedTrayOptions = document.activeElement?.id === 'tray-options';
+       clear(tray);
+-      if (app.st.view === 'play' && app.st.ctx.kind !== 'replay' && !(currentExercise(app) && !app.st.lesson.playing)) tray.appendChild(renderTray(app));
++      if (app.st.view === 'play' && app.st.ctx.kind !== 'replay' && !(currentExercise(app) && !app.st.lesson.playing)) {
++        tray.appendChild(renderTray(app));
++        if (shortField.matches) {
++          tray.appendChild(h('button', { type: 'button', id: 'tray-options', class: 'btn tray-options', 'aria-controls': 'match-tray',
++            title: 'Action details', onclick: () => setTrayDetails(!trayDetailsOpen) }));
++          setTrayDetails(trayDetailsOpen);
++          if (focusedTrayOptions) tray.querySelector<HTMLButtonElement>('#tray-options')?.focus({ preventScroll: true });
++        } else tray.classList.remove('all-tray-controls');
++      }
+       pitchTools();
+       renderPitch(app, $('.pitchhost'));
+       legend();
+diff --git a/src/ui/panels.ts b/src/ui/panels.ts
+index 2d840e5..6be283b 100644
+--- a/src/ui/panels.ts
++++ b/src/ui/panels.ts
+@@ -8,6 +8,7 @@ import { endHungryButton } from './tray';
+ import { sideClock, totalClock } from './clock';
+ import { playerKitColors } from './player-art';
+ import { skillArtIcon } from './skill-art';
++import { waitingFor } from '../ai/index';
+
+ const ACTION_NAMES: Record<string, string> = { move: 'Move', blitz: 'Blitz', block: 'Block', pass: 'Pass', handoff: 'Hand-off', secure: 'Secure the Ball', foul: 'Foul', ttm: 'Throw Team-mate', special: 'Special' };
+ const WEATHER: Record<string, string> = { perfect: 'Perfect Conditions', verySunny: 'Very Sunny (−1 Passing Ability Tests)', pouringRain: 'Pouring Rain (−1 pick up / catch / intercept)', blizzard: 'Blizzard (−1 Rush; Quick/Short passes only)', swelteringHeat: 'Sweltering Heat (no effect during a Turn)' };
+@@ -27,61 +28,127 @@ export function teamChip(app: App, t: TeamId) {
+ // Scoreboard
+ // ---------------------------------------------------------------------------
+
++const scoreDetailsOpen = new WeakMap<App['st']['ctx'], boolean>();
++const HALF_LABELS = { 1: 'First half', 2: 'Second half', 3: 'Extra time' };
++const PHASE_LABELS: Partial<Record<GameState['phase'], string>> = {
++  setup: 'Setting up position',
++  driveSetup: 'Set-up',
++  touchdown: 'Touchdown',
++  halfOver: 'End of half',
++  pregame: 'Pre-game',
++  kickoff: 'Kick-off',
++  fullTime: 'Full time',
++};
++
++function scoreKickoffEvent(g: GameState): string | null {
++  const phase = g.match?.pendingPhase;
++  if (phase?.type === 'charge') return 'Charge!';
++  if (g.phase !== 'kickoff' || !phase) return null;
++  switch (phase.type) {
++    case 'quickSnap': return phase.alert ? 'Alert Defence' : 'Quick Snap';
++    case 'solidDefence': return 'Solid Defence';
++    case 'dwarfenWisdom': return 'Dwarfen Wisdom';
++    case 'swarming': return 'Swarming';
++  }
++}
++
+ export function renderScoreboard(app: App): HTMLElement {
+   const g = app.game;
+   const { awayKit } = playerKitColors(g.teams.A.color, g.teams.B.color, g.teams.B.accent);
++  const turnLimit = E.rulesFor(g).turnsPerHalf;
++  const playing = g.phase === 'play' ? g.turn.active : waitingFor(g);
++  const period = g.match && g.phase !== 'pregame' ? HALF_LABELS[g.match.half] : null;
++  const turn = g.phase === 'play' && g.match?.pendingPhase?.type !== 'charge'
++    ? `Turn ${g.teams[g.turn.active].turn}/${turnLimit}` : null;
++  const phase = PHASE_LABELS[g.phase];
++  const kickoff = scoreKickoffEvent(g);
++  const replay = app.st.ctx.kind === 'replay' ? 'Replay' : null;
++  const notice = g.pending ? 'Decision pending' : app.playbackActive() ? 'Dice playback' : null;
++  const teamStyle = (t: TeamId) => `--c:${t === 'B' && awayKit ? awayKit : g.teams[t].color};--a:${g.teams[t].accent}`;
++  const parts = (values: Array<string | HTMLElement | null | undefined>) => values
++    .filter((value): value is string | HTMLElement => value != null)
++    .flatMap((value, i) => [
++      i ? h('span', { class: 'score-phase-divider', 'aria-hidden': 'true' }, ' · ') : null,
++      typeof value === 'string' ? h('span', null, value) : value,
++    ]);
++
+   const side = (t: TeamId) => {
+     const tm = g.teams[t];
+-    const active = g.turn.active === t && g.phase === 'play';
++    const active = playing === t;
+     const leader = tm.leaderReroll ? h('span', { class: 'rr leader', title: 'Leader Re-roll (usable while a Leader is on the pitch, p.130)' }, 'L') : null;
+     const clk = sideClock(app, t);
+     return h(
+       'div',
+-      { class: `sb-team ${active ? 'active' : ''} ${t === 'B' ? 'right' : ''}`, style: `--c:${t === 'B' && awayKit ? awayKit : tm.color};--a:${tm.accent}` },
+-      h('div', { class: 'sb-name' }, h('span', { class: 'sb-swatch' }), h('span', { class: 'sb-team-name', title: tm.name }, tm.name), isComputerTeam(app, t) ? h('span', { class: 'sb-cpu', title: 'Coached by the computer' }, 'COMPUTER') : null, active ? h('span', { class: 'sb-turnflag' }, 'TO PLAY') : null),
++      { class: `sb-team ${active ? 'active' : ''} ${t === 'B' ? 'right' : ''}`, style: teamStyle(t) },
++      h('div', { class: 'sb-name' }, h('span', { class: 'sb-swatch' }), h('span', { class: 'sb-team-name', title: tm.name, 'data-bb-no-translate': true }, tm.name), isComputerTeam(app, t) ? h('span', { class: 'sb-cpu', title: 'Coached by the computer' }, 'COMPUTER') : null, active ? h('span', { class: 'sb-turnflag' }, 'TO PLAY') : null),
+       h(
+         'div',
+         { class: 'sb-meta' },
+-        h('span', { title: 'Turn marker' }, `Turn ${tm.turn}/${E.rulesFor(g).turnsPerHalf}`),
++        h('span', { title: 'Turn marker' }, `Turn ${tm.turn}/${turnLimit}`),
+         h('span', { class: 'sep' }, '·'),
+-        h('span', { title: 'Team Re-rolls remaining' }, uiIcon('dice'), 'Re-rolls ', ...Array.from({ length: Math.min(tm.rerolls, 8) }, () => h('span', { class: 'rr' }, '')), tm.rerolls === 0 ? h('span', { class: 'muted' }, '0') : null, leader),
++        h('span', { title: 'Team Re-rolls remaining' }, uiIcon('dice'), 'Re-rolls ',
++          h('b', { class: 'sb-reroll-count' }, tm.rerolls),
++          ...Array.from({ length: Math.min(tm.rerolls, 8) }, () => h('span', { class: 'rr', 'aria-hidden': 'true' }, '')),
++          tm.rerolls === 0 || tm.rerolls > 8 ? h('span', { class: 'sb-reroll-fallback muted', 'aria-hidden': 'true' }, tm.rerolls) : null,
++          leader),
+         clk ? h('span', { class: 'sep' }, '·') : null,
+         clk,
+       ),
+     );
+   };
+-  const score = h('div', { class: 'sb-score' }, h('span', null, String(g.teams.A.score)), h('span', { class: 'dash' }, '–'), h('span', null, String(g.teams.B.score)));
+-  const phase =
+-    g.phase === 'setup'
+-      ? h('span', { class: 'pill' }, 'Setting up position')
+-      : g.phase === 'touchdown'
+-        ? h('span', { class: 'pill gold' }, 'Touchdown — drive over')
+-        : g.phase === 'halfOver'
+-          ? h('span', { class: 'pill' }, 'End of half')
+-          : g.phase === 'pregame'
+-            ? h('span', { class: 'pill' }, 'Pre-game')
+-            : g.phase === 'driveSetup'
+-              ? h('span', { class: 'pill' }, `Set-up · Drive ${g.match?.drive ?? ''}`)
+-              : g.phase === 'kickoff'
+-                ? h('span', { class: 'pill' }, 'Kick-off')
+-                : g.phase === 'fullTime'
+-                  ? h('span', { class: 'pill gold' }, 'Full time')
+-                  : g.match?.pendingPhase?.type === 'charge'
+-                    ? h('span', { class: 'pill live' }, `${g.teams[g.turn.active].name}: Charge!`)
+-                    : h('span', { class: 'pill live' }, `${g.teams[g.turn.active].name} Turn ${g.teams[g.turn.active].turn}${g.match ? g.match.half === 3 ? ' · extra time' : ` · half ${g.match.half}` : ''}`);
+-  return h(
++  const detailPhase = g.phase === 'driveSetup' && g.match ? `Set-up · Drive ${g.match.drive}`
++    : g.phase === 'touchdown' ? 'Touchdown — drive over' : phase;
++  const mark = g.phase === 'play' ? 'live' : g.phase === 'touchdown' || g.phase === 'fullTime' ? 'gold' : '';
++  const score = h('div', { class: 'sb-score' }, h('span', null, g.teams.A.score), h('span', { class: 'dash' }, '–'), h('span', null, g.teams.B.score));
++  const details = h(
+     'div',
+-    { class: 'scoreboard' },
++    { class: 'scoreboard', id: 'score-details' },
+     side('A'),
+     h(
+       'div',
+       { class: 'sb-mid' },
+       E.isSevens(g) ? h('div', { class: 'sb-variant', title: 'Blood Bowl Sevens — Spike! Journal 22 (2026): 20 × 11 pitch, 7 players, 6 Turns a half' }, 'BLOOD BOWL SEVENS') : null,
+-      h('div', { class: 'sb-midrow' }, score, phase),
++      h('div', { class: 'sb-midrow' }, score,
++        h('span', { class: `pill ${mark}` }, parts([detailPhase, kickoff, period, turn, notice, replay]))),
+       h('div', { class: 'sb-weather' }, h('span', { title: 'Weather (p.46)' }, WEATHER[g.weather] ?? g.weather), totalClock(app)),
+     ),
+     side('B'),
+   );
++
++  const compactSide = (t: TeamId) => {
++    const tm = g.teams[t];
++    const active = playing === t;
++    return h('span', { class: `score-strip-team ${active ? 'active' : ''}`, style: teamStyle(t) },
++      h('span', { class: 'sb-swatch', 'aria-hidden': 'true' }),
++      h('span', { class: 'score-strip-name', title: tm.name, 'data-bb-no-translate': true }, tm.name),
++      active ? h('span', { class: 'score-strip-arrow', 'aria-hidden': 'true' }, '▸') : null,
++      active ? h('span', { class: 'score-strip-reader' }, 'TO PLAY') : null);
++  };
++  const ctx = app.st.ctx;
++  const display = h('div', { class: 'score-display' });
++  const toggle = h('button', { type: 'button', id: 'score-strip-toggle', class: 'score-strip', title: 'Score details',
++    'aria-controls': details.id, onclick: () => setExpanded(display.dataset.expanded !== 'true') },
++    h('span', { class: 'score-strip-reader' }, 'Score details'),
++    compactSide('A'),
++    h('span', { class: 'score-strip-score' }, `${g.teams.A.score}–${g.teams.B.score}`),
++    compactSide('B'),
++    h('span', { class: `score-strip-phase ${mark}` }, parts([period, turn, phase, kickoff, notice, replay])),
++    h('span', { class: 'score-strip-chevron', 'aria-hidden': 'true' }, '›'));
++  function setExpanded(expanded: boolean) {
++    scoreDetailsOpen.set(ctx, expanded);
++    display.dataset.expanded = String(expanded);
++    toggle.setAttribute('aria-expanded', String(expanded));
++  }
++  setExpanded(scoreDetailsOpen.get(ctx) === true);
++  display.addEventListener('keydown', ev => {
++    if (ev.key !== 'Escape' || display.dataset.expanded !== 'true' || !toggle.offsetWidth) return;
++    ev.preventDefault();
++    ev.stopPropagation();
++    setExpanded(false);
++    toggle.focus();
++  });
++  display.append(toggle, details);
++  return display;
+ }
+
+ // ---------------------------------------------------------------------------
+diff --git a/src/ui/styles.css b/src/ui/styles.css
+index a07bb42..2885db6 100644
+--- a/src/ui/styles.css
++++ b/src/ui/styles.css
+@@ -3269,3 +3269,115 @@ button[data-action="special"] { --action-position: 0.0% 100%; }
+   .phone-dugouts .dugout-player { flex-basis: 44px; min-width: 44px; min-height: 44px; }
+   .phone-dugouts .dugout-sent-off { max-width: 50%; }
+ }
++
++/* The existing scoreboard is the single source of clock controls and details. */
++.score-display { position: relative; min-width: 0; }
++.score-display .score-strip { display: none; }
++.score-display .score-strip-reader, .score-display .sb-reroll-count {
++  position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap;
++}
++
++@media (pointer: coarse) and (orientation: landscape) and (max-width: 960px), (orientation: landscape) and (max-width: 700px) {
++  .score-display .score-strip {
++    width: 100%; min-width: 0; min-height: 40px; padding: 2px 5px;
++    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto 11px;
++    align-items: center; gap: 5px; color: var(--text); font: inherit; text-align: left;
++    background: var(--panel); border: 1px solid var(--line); border-radius: 4px; cursor: pointer;
++  }
++  .score-display .score-strip:focus-visible { outline: 2px solid var(--accent2); outline-offset: -2px; }
++  .score-display .score-strip-team {
++    display: flex; align-items: center; min-width: 0; gap: 4px; padding: 3px 2px;
++    border-bottom: 2px solid transparent; font-size: 12px; font-weight: 700;
++  }
++  .score-display .score-strip-team.active { border-bottom-color: var(--c); color: var(--accent2); }
++  .score-display .score-strip-team .sb-swatch { width: 7px; height: 7px; flex: none; }
++  .score-display .score-strip-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
++  .score-display .score-strip-arrow { font-size: 10px; flex: none; }
++  .score-display .score-strip-score { color: var(--accent2); font: 800 17px var(--mono); white-space: nowrap; }
++  .score-display .score-strip-phase {
++    max-width: min(44vw, 215px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
++    font-size: 11px; color: var(--muted);
++  }
++  .score-display .score-strip-phase.live, .score-display .score-strip-phase.gold { color: var(--text); }
++  .score-display .score-strip-chevron { text-align: center; color: var(--accent2); font: 700 18px/1 sans-serif; transform: rotate(90deg); }
++  .score-display[data-expanded=true] .score-strip-chevron { transform: rotate(-90deg); }
++  .score-display[data-expanded=false] #score-details { display: none; }
++  .score-display #score-details {
++    position: absolute; z-index: 15; top: 100%; left: 0;
++    box-sizing: border-box; width: min(610px, calc(100vw - 12px)); max-height: calc(100vh - 50px); max-height: calc(100dvh - 50px);
++    padding: 8px; gap: 6px 8px; overflow: auto; overscroll-behavior: contain;
++    border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 7px 16px #110e11b3;
++  }
++  .score-display #score-details .sb-team-name,
++  .score-display #score-details .sb-midrow > .pill,
++  .score-display #score-details .sb-weather > span:first-child { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
++  .score-display #score-details .sb-meta .rr:not(.leader), .score-display #score-details .sb-reroll-fallback { display: none; }
++  .score-display #score-details .sb-reroll-count {
++    position: static; width: auto; height: auto; clip-path: none; overflow: visible;
++    font-variant-numeric: tabular-nums; margin-inline-end: 3px;
++  }
++  .score-display #score-details .sb-pause { min-width: 36px; min-height: 36px; }
++}
++
++.pane-abbr { display: none; }
++@media (pointer: coarse) and (orientation: landscape) and (max-width: 960px), (orientation: landscape) and (max-width: 700px) {
++  .layout.on-board { position: relative; grid-template-rows: minmax(0, 1fr); }
++  .on-board .boardscreen, .on-board .boardscreen.log-collapsed {
++    grid-row: 1; grid-column: 1;
++    grid-template: 'score tabs' 40px 'play play' minmax(0, 1fr) / minmax(0, 1fr) auto;
++  }
++  .on-board > .topbar {
++    position: absolute; top: env(safe-area-inset-top); right: env(safe-area-inset-right);
++    width: 47px; min-height: 40px; padding: 0 2px; justify-content: flex-end;
++  }
++  .on-board > .topbar:not(.phone-menu-open) > :is(.brand, #broadboard-language-toggle) { display: none; }
++  .on-board > .topbar.phone-menu-open { left: env(safe-area-inset-left); width: auto; padding: 0 6px; }
++  .on-board .topbar .phone-menu-toggle { width: 44px; min-height: 38px; padding: 0; }
++  .on-board .phone-panes {
++    display: flex; align-items: stretch; margin-inline-end: 47px;
++    border: 0; border-bottom: 1px solid var(--line); gap: 0; background: var(--panel);
++  }
++  .on-board .phone-panes button {
++    min-width: 40px; min-height: 38px; font-size: 12px; font-weight: 600;
++    padding: 0 5px; border: 0; border-bottom: 2px solid transparent;
++  }
++  .on-board .phone-panes button[aria-pressed=true] { border-bottom-color: var(--accent); }
++  .on-board .phone-panes .ui-icon, .on-board [data-pane=log] .pane-label { display: none; }
++  .on-board .pane-abbr { display: inline; }
++  .field-view-options { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 5px; }
++  .field-view-options .legend { max-height: none; text-align: left; }
++  .field-view-options .legend-toggle { min-height: 38px; }
++  .on-board .pitchwrap {
++    position: relative; display: grid; grid-template-columns: minmax(0, 1fr);
++    grid-template-rows: minmax(0, 1fr) auto; gap: 0; padding: 0;
++  }
++  .on-board .pitchwrap .pitchhost { grid-column: 1; grid-row: 1; }
++  .on-board .pitchwrap .trayhost:not(:empty) {
++    grid-row: 2; grid-column: 1; display: grid; grid-template-columns: minmax(0, 1fr) 42px;
++    align-items: start; gap: 4px; max-height: min(40dvh, 140px); overflow: auto; padding: 2px 3px;
++    background: var(--panel); border-top: 1px solid var(--line);
++  }
++  .on-board .trayhost .tray-options { min-height: 40px; padding: 2px; position: sticky; top: 0; font-weight: 750; }
++  .on-board .pitchwrap .trayhost.all-tray-controls {
++    position: absolute; z-index: 5; bottom: 0; inset-inline: 0; max-height: 80%; grid-area: auto;
++    background: var(--panel2); box-shadow: 0 -5px 18px #16131680;
++  }
++  .on-board .trayhost:not(.all-tray-controls) .tray { border: none; background: transparent; box-shadow: none; padding: 0; gap: 2px 6px; min-height: 40px; }
++  .trayhost:not(.all-tray-controls) .trayhead, .trayhost:not(.all-tray-controls) .trayearlier,
++  .trayhost:not(.all-tray-controls) .trayall, .trayhost:not(.all-tray-controls) .trayafter { display: none; }
++  .trayhost:not(.all-tray-controls) .tray[data-step=resolved]:has(> .trayctl:not(:empty)) > .traybody { display: none; }
++  .trayhost:not(.all-tray-controls) .tray[data-step=roll] { flex-wrap: nowrap; }
++  .trayhost:not(.all-tray-controls) .tray[data-step=roll] > .traybody { display: flex; flex: 1 1 auto; min-height: 38px; }
++  .trayhost:not(.all-tray-controls) .tray[data-step=roll] .traygroup { flex-wrap: nowrap; gap: 7px; }
++  .trayhost:not(.all-tray-controls) .tray[data-step=roll] .traytext { flex: 1; min-width: 0; -webkit-line-clamp: 2; font-size: 12px; }
++  .trayhost:not(.all-tray-controls) .tray[data-step=roll] .trayctl { flex: 0 0 auto; }
++  .trayhost:not(.all-tray-controls) .tray[data-step=roll] .trayctl > :not(.primary) { display: none; }
++  .trayhost:not(.all-tray-controls) .trayidle, .trayhost:not(.all-tray-controls) .trayctl { flex-wrap: wrap; gap: 4px; margin: 0; }
++  .trayhost:not(.all-tray-controls) .tray .traydice { padding-block: 0; gap: 3px; }
++  .trayhost:not(.all-tray-controls) .tray .die:not(button) { width: 32px; height: 32px; }
++  .trayhost:not(.all-tray-controls) .tray .die .pips { transform: scale(.78); transform-origin: center; }
++  .trayhost:not(.all-tray-controls) .planbar .planodds { flex: 1 1 150px; min-height: 38px; }
++  .trayhost:not(.all-tray-controls) .planbar .planodds > :not(:first-child) { display: none; }
++  .trayhost:not(.all-tray-controls) .planbar .trayctl { flex: 0 1 auto; }
++  .on-board .toasthost { bottom: calc(48px + env(safe-area-inset-bottom)); }
++}
+diff --git a/src/ui/tray.ts b/src/ui/tray.ts
+index 32a48d9..8a95566 100644
+--- a/src/ui/tray.ts
++++ b/src/ui/tray.ts
+@@ -72,7 +72,8 @@ function diceGroup(ev: GameEvent, roll: boolean): HTMLElement {
+
+ export function renderTray(app: App): HTMLElement {
+   const pb = app.st.playback;
+-  const wrap = h('div', { class: `tray ${app.playbackActive() ? 'active' : ''}`, 'aria-live': 'polite' });
++  const active = app.playbackActive();
++  const wrap = h('div', { id: 'match-tray', class: `tray ${active ? 'active' : ''}`, 'aria-live': 'polite' });
+   const toggle = h(
+     'label',
+     { class: 'small check traytoggle', title: 'When on, the game stops after each roll until you press Continue.' },
+@@ -109,8 +110,11 @@ export function renderTray(app: App): HTMLElement {
+   // V4: the tray is the action bar next to the board — the plan being built (odds, Confirm), a
+   // decision that is not about dice (buttons, or click a highlighted square), and End Turn.
+   const pend0 = app.game.pending?.request;
+-  if (app.st.draft && !app.playbackActive() && !pend0) return renderPlanBar(app, wrap, toggles);
+-  if (pend0 && !app.playbackActive() && !controlledElsewhere(app, pend0.team) && !trayDecision(app, pend0)) {
++  if (app.st.draft && !active && !pend0) return renderPlanBar(app, wrap, toggles);
++  const localChoice = pend0 && !active && !controlledElsewhere(app, pend0.team);
++  const hasRolls = pb?.events.some(e => e.dice?.length);
++  wrap.dataset.step = active ? 'roll' : localChoice ? 'choice' : hasRolls ? 'resolved' : 'action';
++  if (localChoice && !trayDecision(app, pend0)) {
+     const lastDice = pb ? [...pb.events.slice(0, pb.shown)].reverse().find((e) => e.dice?.length) : undefined;
+     wrap.appendChild(h('div', { class: 'trayhead' }, h('span', { class: 'traytitle' }, 'Decision'), h('span', { class: 'small muted' }, `${app.game.teams[pend0.team].name} coach`), toggles));
+     const body = h('div', { class: 'traybody' });
+@@ -119,7 +123,7 @@ export function renderTray(app: App): HTMLElement {
+     wrap.appendChild(body);
+     return wrap;
+   }
+-  if (!pb || !pb.events.some((e) => e.dice?.length)) {
++  if (!pb || !hasRolls) {
+     wrap.appendChild(h('div', { class: 'trayhead' }, h('span', { class: 'traytitle' }, 'Dice tray'), h('span', { class: 'small muted tray-intro' }, pb ? 'No dice were rolled for the last action.' : 'Every die rolled appears here when an action is confirmed. Planning never rolls dice.'), toggles));
+     const idle = idleControls(app) ?? matchStepBar(app);
+     if (idle) wrap.appendChild(idle);
+@@ -128,7 +132,6 @@ export function renderTray(app: App): HTMLElement {
+   const shownEvents = pb.events.slice(0, pb.shown);
+   const rolled = shownEvents.filter((e) => e.dice?.length);
+   const current = rolled[rolled.length - 1];
+-  const active = app.playbackActive();
+   const stageKey = `${pb.seq}:${rolled.length}`;
+   const roll = !!current && !animated.has(stageKey);
+   if (current) animated.add(stageKey);

@@ -11,7 +11,7 @@
  */
 
 const PLAYER_KINDS = ['playerAction', 'activateSquig', 'endActivation', 'forgo', 'endTurn', 'wizard'];
-const MATCH_KINDS = ['pregame', 'setupTeam', 'kickoff', 'solidDefence', 'quickSnap', 'endCharge', 'nextDrive', 'mvp', 'swarming', 'dwarfenWisdom', 'weatherMage', 'throwARock', 'coachChange'];
+const MATCH_KINDS = ['pregame', 'setupTeam', 'kickoff', 'solidDefence', 'quickSnap', 'endCharge', 'nextDrive', 'concedeWithoutPenalty', 'mvp', 'swarming', 'dwarfenWisdom', 'weatherMage', 'throwARock', 'coachChange'];
 const ACTIONS = ['move', 'blitz', 'block', 'pass', 'handoff', 'secure', 'foul', 'ttm', 'special'];
 const SPECIALS = ['projectileVomit', 'stab', 'chainsaw', 'breatheFire', 'hypnoticGaze', 'monstrousMouth', 'bombardier', 'punt', 'kickTeamMate', 'ballAndChain'];
 const MOVE_KINDS = ['step', 'jump', 'leap', 'pogo'];
@@ -75,6 +75,7 @@ export function inputShapeReason(input: unknown): string | null {
     case 'weatherMage':
       return first(req('team', team, 'A or B'), req('modifier', Number.isInteger, 'an integer'));
     case 'throwARock':
+    case 'concedeWithoutPenalty':
       return req('team', team, 'A or B');
     case 'mvp':
       return first(req('team', team, 'A or B'), req('nominees', (v) => Array.isArray(v) && v.every(str), 'a list of player ids'));

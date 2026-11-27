@@ -137,7 +137,6 @@ function normaliseMode(m: SetupMode, raw: unknown): ModeCfg {
     difficulty: { ...dm.difficulty, ...(x.difficulty ?? {}) },
     allStar: { ...dm.allStar, ...(x.allStar ?? {}) },
   };
-  if (m === 'league') out.format = 'standard';
   // No separate AI style any more: an older "bloodboard" + style becomes the bundled file of that name.
   for (const k of ['p1', 'p2'] as const) {
     const sd = out[k];

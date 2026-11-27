@@ -10,11 +10,12 @@
  *   → 'nextDrive': End of Drive sequence (p.82-83) → next Drive, half-time, extra time or full time.
  */
 import { adjacent, add, D8_DIRS, eq, fmt, inBounds, isWideZone, neighbours } from './board';
-import { catchAttempt, kickDivingCatch, scatterPath } from './ball';
+import { catchAttempt, kickDivingCatch, rollScatter, scatterPath } from './ball';
 import { onTheBallKickoff } from './onTheBall';
 import { ActionStop, Ctx, IllegalAction } from './context';
 import { newGame, playerFromPosition, validatePosition } from './setup';
 import { ROSTER_BY_ID } from './rosters';
+import { journeymenFor } from './league';
 import { SKILL_BY_ID } from './skills';
 import { cloneState, ffbParity, findPlayer, getPlayer, hasSkill, isOpen, label, other, pitchPlayers, playerAt } from './state';
 import { teamLeague, teamSkillPoints, teamSpecialRules, teamShapeErrors, validateTeamDef, type TeamDef } from './teams';
@@ -24,7 +25,8 @@ import { PRAYER_RULE, rollPrayers, throwARockReason } from './prayers';
 import { askHangover, askYouDope, rollDesperate, youDopeEndOfDrive } from './desperate';
 import { dropTempSkills, spendStar, starReady } from './stars';
 import { goDown } from './injury';
-import { startNextTurn } from './turn';
+import { contestSendOff } from './foul';
+import { endActivation, finishDrive, startNextTurn } from './turn';
 import { restoreFrog, ZAP_RULE } from './wizard';
 import { isTournamentTeam } from './matched';
 import { awardSpp, mvpEligible } from './spp';
@@ -104,7 +106,7 @@ export function validateDriveSetup(s: GameState, team: TeamId, opts: { swarming?
   const los = on.filter((p) => p.pos && onLineOfScrimmageCentre(team, p.pos)).length;
   const rows = `rows ${g.wide + 1}-${g.h - g.wide}`;
   if (need <= 3) {
-    if (los < on.length) out.push({ level: 'error', text: `${name} can only field ${need} players: all must be on the Line of Scrimmage in the Centre Field (${R.source ? `${pg}; a coach may instead Concede Without Penalty, which Bloodboard does not offer` : 'p.47'}).` });
+    if (los < on.length) out.push({ level: 'error', text: `${name} can only field ${need} players: all must be on the Line of Scrimmage in the Centre Field (${pg}).` });
   } else if (los < 3) out.push({ level: 'error', text: `${name}: at least 3 players must be on the Line of Scrimmage in the Centre Field (column ${String.fromCharCode(65 + losColumn(team))}, ${rows}) — ${los} there now (${pg}).` });
   const top = on.filter((p) => p.pos && p.pos.y < g.wide).length;
   const bottom = on.filter((p) => p.pos && p.pos.y >= g.h - g.wide).length;
@@ -250,11 +252,15 @@ export function createMatch(kind: MatchKind, a: TeamDef, b: TeamDef, options: Ma
     const errs = validateTeamDef(t).filter((i) => i.level === 'error');
     errs.forEach((e) => errors.push(`${label} (${t.name}): ${e.text}`));
     if (kind === 'tournament' && t.kind !== 'tournament') errors.push(`${label} (${t.name}) is a League team; a Tournament / Exhibition match needs two teams built with the tournament template.`);
-    if (t.variant === 'sevens' && kind !== 'tournament') errors.push(`${label} (${t.name}) is a Sevens team: Sevens teams play Exhibition matches (Sevens League play is not implemented).`);
+    if (kind === 'league' && t.variant === 'sevens') {
+      if (t.kind !== 'league') errors.push(`${label} (${t.name}) must be a Sevens League team.`);
+      if (t.sevensLeague?.pending || t.sevensLeague?.redraft) errors.push(`${label} (${t.name}) must finish its pending League steps.`);
+    }
   }
   if ((a.variant ?? 'standard') !== (b.variant ?? 'standard')) errors.push('A Blood Bowl Sevens team can only play another Sevens team (and a standard team another standard team).');
   if (errors.length) return { ok: false, errors };
   const variant = a.variant === 'sevens' ? 'sevens' : 'standard';
+  if (kind === 'league' && variant === 'sevens') options = { ...options, rules: 'full' };
   usePitch(variant);
   const s = newGame({ a: { name: a.name, roster: a.rosterId }, b: { name: b.name, roster: b.rosterId }, seed });
   if (variant === 'sevens') s.variant = 'sevens';
@@ -279,7 +285,9 @@ export function createMatch(kind: MatchKind, a: TeamDef, b: TeamDef, options: Ma
     t.score = 0;
     t.turn = 0;
     if (def.apothecary) t.apothecary = 'available';
-    for (const pd of def.players) {
+    const fillWithJourneymen = kind === 'league' && !def.preMatch && (variant === 'sevens' || !!def.sppMatches?.length);
+    const players = fillWithJourneymen ? [...def.players, ...journeymenFor(def)] : def.players;
+    for (const pd of players) {
       if (pd.unavailable) continue;
       s.players.push({
         id: `${id}${pd.number}`,
@@ -301,6 +309,7 @@ export function createMatch(kind: MatchKind, a: TeamDef, b: TeamDef, options: Ma
         activated: false,
         usage: {},
         defId: pd.id,
+        ...(kind === 'league' && variant === 'standard' && pd.nigglingInjuries ? { nigglingInjuries: pd.nigglingInjuries } : {}),
         ...(variant === 'sevens' && pd.veteran ? { veteran: 'ready' as const } : {}),
         ...(pd.captain && rules.includes('Team Captain') ? { captain: true } : {}),
         ...(pd.mercenary ? { mercenary: true } : {}),
@@ -341,6 +350,12 @@ export function createMatch(kind: MatchKind, a: TeamDef, b: TeamDef, options: Ma
     kind,
     options,
     teamIds: { A: a.id, B: b.id },
+    ...(kind === 'league' && variant === 'standard' ? {
+      missedForInjury: {
+        A: a.players.filter(p => p.unavailable && !p.temporary).map(p => p.id),
+        B: b.players.filter(p => p.unavailable && !p.temporary).map(p => p.id),
+      },
+    } : {}),
     ...(mirror ? { mirror: { team: 'B' as TeamId, of: a.id } } : {}),
     rosterRerolls: { A: a.rerolls + has('A', 'extraTraining'), B: b.rerolls + has('B', 'extraTraining') },
     dedicatedFans: { A: a.dedicatedFans, B: b.dedicatedFans },
@@ -405,6 +420,8 @@ export function describeMatchInput(s: GameState, input: MatchInput): string {
       return `${s.teams[input.team].name}: Throw a Rock`;
     case 'nextDrive':
       return 'End of Drive';
+    case 'concedeWithoutPenalty':
+      return `${s.teams[input.team].name}: Concede Without Penalty`;
     case 'mvp':
       return `${s.teams[input.team].name}: Most Valuable Player`;
     case 'coachChange': {
@@ -460,7 +477,7 @@ function coachChange(ctx: Ctx, team: TeamId, coach: CoachRef | null): void {
 }
 
 export function isMatchInput(input: { kind: string }): input is MatchInput {
-  return ['pregame', 'setupTeam', 'kickoff', 'solidDefence', 'quickSnap', 'endCharge', 'nextDrive', 'mvp', 'swarming', 'dwarfenWisdom', 'weatherMage', 'throwARock', 'coachChange'].includes(input.kind);
+  return ['pregame', 'setupTeam', 'kickoff', 'solidDefence', 'quickSnap', 'endCharge', 'nextDrive', 'concedeWithoutPenalty', 'mvp', 'swarming', 'dwarfenWisdom', 'weatherMage', 'throwARock', 'coachChange'].includes(input.kind);
 }
 
 /** Reasons a match input cannot be used now (static checks; dice are never involved). */
@@ -487,6 +504,16 @@ export function matchInputReason(s: GameState, input: MatchInput): string | null
     }
     case 'pregame':
       return s.phase === 'pregame' ? null : 'The pre-game sequence has already been played.';
+    case 'concedeWithoutPenalty': {
+      if (!ffbParity(s, 12) || s.variant !== 'sevens') return 'This action is available in new Sevens matches.';
+      const kicking = m.kicking;
+      if (!kicking || (s.phase !== 'driveSetup' && !(s.phase === 'kickoff' && !m.kick && !m.pendingPhase))) {
+        return 'Concede Without Penalty is available at the start of a Drive (Sevens p.10).';
+      }
+      const coach = s.phase === 'kickoff' || !m.setupDone[kicking] ? kicking : other(kicking);
+      if (input.team !== coach) return 'Only the coach currently due to act may concede.';
+      return setupCandidates(s, input.team).length < 3 ? null : 'The team can still field three players on the Line of Scrimmage (Sevens p.10).';
+    }
     case 'setupTeam': {
       if (s.phase !== 'driveSetup') return 'Teams can only set up at the start of a Drive.';
       const kicking = m.kicking as TeamId;
@@ -601,6 +628,7 @@ export function matchInputReason(s: GameState, input: MatchInput): string | null
     case 'nextDrive':
       return s.phase === 'touchdown' || s.phase === 'halfOver' ? null : 'The Drive has not ended yet.';
     case 'mvp': {
+      if (s.variant === 'sevens') return 'Sevens League players do not earn MVP or SPP (Spike! 22 p.16).';
       if (m.kind !== 'league') return 'Only League matches award Star Player Points, so there is no MVP roll (p.96).';
       if (s.phase !== 'fullTime') return 'The Most Valuable Player is chosen after the final whistle (p.96).';
       if (input.team !== 'A' && input.team !== 'B') return 'Unknown team.';
@@ -678,6 +706,14 @@ export function resolveMatchInput(ctx: Ctx, input: MatchInput): void {
       return throwARock(ctx, input.team);
     case 'nextDrive':
       return nextDrive(ctx);
+    case 'concedeWithoutPenalty': {
+      const otherTeam = other(input.team);
+      const playedScore = { A: s.teams.A.score, B: s.teams.B.score };
+      s.teams[input.team].score = 0;
+      s.teams[otherTeam].score = Math.max(2, playedScore[otherTeam]);
+      ctx.emit('declare', `${s.teams[input.team].name} concede without penalty.`, { page: 10, title: 'Sevens: Set-up' }, { team: input.team, playedScore });
+      return finishMatch(ctx, { team: input.team, playedScore });
+    }
     case 'mvp':
       return rollMvp(ctx, input.team, input.nominees);
     case 'coachChange':
@@ -1151,9 +1187,18 @@ function kickoffEvent(ctx: Ctx): void {
       const cheer = (t: TeamId) => {
         let r = d(ctx, 6, t);
         if (r === 1 && induced(s, t, 'teamMascot')) {
-          const again = d(ctx, 6, t);
-          ctx.emit('reroll', `Team Mascot: ${s.teams[t].name} re-roll their natural 1 for Cheering Fans — ${again}.`, INDUCE_RULE('teamMascot'));
-          r = again;
+          const mascotRule = INDUCE_RULE('teamMascot');
+          const reroll = !ffbParity(s, 10) || ctx.ask({
+            type: 'reroll',
+            team: t,
+            prompt: 'Team Mascot: re-roll the natural 1 for Cheering Fans?',
+            options: [{ id: 'skill', label: 'Re-roll with Team Mascot' }, { id: 'none', label: 'Keep the natural 1' }],
+            rule: mascotRule,
+          }) === 'skill';
+          if (reroll) {
+            r = d(ctx, 6, t);
+            ctx.emit('reroll', `Team Mascot: ${s.teams[t].name} re-roll their natural 1 for Cheering Fans — ${r}.`, mascotRule);
+          }
         }
         return r + m.cheerleaders[t];
       };
@@ -1261,7 +1306,7 @@ function landKick(ctx: Ctx): void {
   const receiving = other(kicking);
   let L = kick.landing;
   if (L && kick.scatterInAir) {
-    const r = ctx.roll({ dice: [8, 8, 8], interpret: (f) => scatterPath(L as Coord, f), cacheKey: `scatter3|${L.x},${L.y}` });
+    const r = rollScatter(ctx, L, 3);
     const sc = r.value;
     L = 'land' in sc ? sc.land : null;
     ctx.emit('ball', `The ball Scatters (3) in the air: D8 ${r.faces.join(', ')} → ${L ? fmt(L) : 'off the pitch'}.`, MATCH_RULES.events);
@@ -1286,7 +1331,8 @@ function landKick(ctx: Ctx): void {
   }
   m.kick = undefined;
   m.pendingPhase = undefined;
-  startReceivingTurn(ctx);
+  if (ffbParity(s, 8) && ctx.touchdown) finishDrive(ctx);
+  else startReceivingTurn(ctx);
 }
 
 function kickBounce(ctx: Ctx, from: Coord, depth: number): void {
@@ -1385,7 +1431,10 @@ export function endCharge(ctx: Ctx, why: string): void {
   const s = ctx.s;
   const m = s.match!;
   if (m.pendingPhase?.type !== 'charge') return;
-  s.turn.activation = null;
+  const activeId = s.turn.activation?.playerId;
+  // The selected player's activation finishes before the kick lands, including a Bloodlust bite (pp.48–49, 125).
+  if (ffbParity(s, 15) || (ffbParity(s, 11) && activeId && s.players.some((p) => p.carriedBy === activeId))) endActivation(ctx);
+  else s.turn.activation = null;
   ctx.emit('note', `The Charge ends (${why}).`, MATCH_RULES.events);
   m.pendingPhase = undefined;
   s.phase = 'kickoff';
@@ -1476,7 +1525,7 @@ function decisiveRollOff(ctx: Ctx, name: string, rule: typeof MATCH_RULES.kickin
   }
 }
 
-function finishMatch(ctx: Ctx): void {
+function finishMatch(ctx: Ctx, concession?: NonNullable<MatchState['result']>['concession']): void {
   const s = ctx.s;
   const m = s.match!;
   const score = { A: s.teams.A.score, B: s.teams.B.score };
@@ -1489,10 +1538,64 @@ function finishMatch(ctx: Ctx): void {
     for (let n = 1; n <= 5; n++) penalties[decisiveRollOff(ctx, `Penalty roll-off ${n}`, rule)]++;
     winner = penalties.A > penalties.B ? 'A' : 'B';
   }
-  m.result = { winner, score, ...(penalties ? { penalties } : {}) };
+  m.result = { winner, score, ...(penalties ? { penalties } : {}), ...(concession ? { concession } : {}) };
   s.phase = 'fullTime';
   const penaltyScore = penalties ? ` (penalties ${penalties.A} – ${penalties.B})` : '';
   ctx.emit('turn', `Full time: ${s.teams.A.name} ${score.A} – ${score.B} ${s.teams.B.name}${penaltyScore}${winner ? ` — ${s.teams[winner].name} win` : ' — a draw'}.`, MATCH_RULES.restart);
+}
+
+/** Preserve the original choices and dice order in pre-revision-8 Drive replays. */
+function legacySecretWeaponSendOff(ctx: Ctx, p: Player): boolean {
+  const s = ctx.s;
+  const m = s.match!;
+  let sentOff = true;
+  // Blood Bowl Sevens: Amateur Referees (Spike! 22 p.13) — 5-6 keeps the player, no coach ejection.
+  const amateur = rulesFor(s).argueTable === 'amateur';
+  const argueRule = amateur ? rulesFor(s).refs.argue : MATCH_RULES.argue;
+  if (!m.coachEjected[p.team]) {
+    const argue = ctx.ask({
+      type: 'argueTheCall',
+      team: p.team,
+      prompt: `${label(p)} is Sent-off (Secret Weapon). Argue the Call?`,
+      options: [
+        { id: 'yes', label: amateur ? 'Argue the Call (D6: 5-6 keeps the player)' : 'Argue the Call (D6)' },
+        { id: 'no', label: 'Accept it' },
+      ],
+      rule: argueRule,
+    });
+    if (argue === 'yes') {
+      const n = d(ctx, 6, p.team);
+      if (amateur) {
+        sentOff = n < 5;
+        ctx.emit('roll', `Argue the Call: ${n} — ${sentOff ? `"I don't care!" ${label(p)} is still Sent-off` : `"Well, when you put it like that…" ${label(p)} is not Sent-off`}.`, argueRule);
+      } else if (n === 1) {
+        m.coachEjected[p.team] = true;
+        ctx.emit('roll', `Argue the Call: ${n} — "You're outta here!" The coach is ejected and the player is still Sent-off.`, MATCH_RULES.argue);
+      } else if (n === 6) {
+        sentOff = false;
+        ctx.emit('roll', `Argue the Call: ${n} — the referee is swayed; ${label(p)} is not Sent-off.`, MATCH_RULES.argue);
+      } else ctx.emit('roll', `Argue the Call: ${n} — the referee does not care; ${label(p)} is still Sent-off.`, MATCH_RULES.argue);
+    }
+  }
+  if (sentOff && m.bribes[p.team] > 0) {
+    const use = ctx.ask({
+      type: 'bribe',
+      team: p.team,
+      prompt: `Use a Bribe for ${label(p)}? (${m.bribes[p.team]} left)`,
+      options: [
+        { id: 'yes', label: 'Use a Bribe (2+ keeps the player)' },
+        { id: 'no', label: 'Keep the Bribe' },
+      ],
+      rule: MATCH_RULES.bribe,
+    });
+    if (use === 'yes') {
+      m.bribes[p.team] -= 1;
+      const n = d(ctx, 6, p.team);
+      sentOff = n === 1;
+      ctx.emit('roll', `Bribe: ${n} — ${sentOff ? 'the referee pockets it and sends the player off anyway' : `${label(p)} is not Sent-off`}.`, MATCH_RULES.bribe);
+    }
+  }
+  return sentOff;
 }
 
 function endOfDrive(ctx: Ctx): void {
@@ -1511,53 +1614,7 @@ function endOfDrive(ctx: Ctx): void {
       spendStar(ctx, p, `${label(p)} would be Sent-off (Secret Weapon) but stays in the game this time.`);
       continue;
     }
-    let sentOff = true;
-    // Blood Bowl Sevens: Amateur Referees (Spike! 22 p.13) — 5-6 keeps the player, no coach ejection.
-    const amateur = rulesFor(s).argueTable === 'amateur';
-    const argueRule = amateur ? rulesFor(s).refs.argue : MATCH_RULES.argue;
-    if (!m.coachEjected[p.team]) {
-      const argue = ctx.ask({
-        type: 'argueTheCall',
-        team: p.team,
-        prompt: `${label(p)} is Sent-off (Secret Weapon). Argue the Call?`,
-        options: [
-          { id: 'yes', label: amateur ? 'Argue the Call (D6: 5-6 keeps the player)' : 'Argue the Call (D6)' },
-          { id: 'no', label: 'Accept it' },
-        ],
-        rule: argueRule,
-      });
-      if (argue === 'yes') {
-        const n = d(ctx, 6, p.team);
-        if (amateur) {
-          sentOff = n < 5;
-          ctx.emit('roll', `Argue the Call: ${n} — ${sentOff ? `"I don't care!" ${label(p)} is still Sent-off` : `"Well, when you put it like that…" ${label(p)} is not Sent-off`}.`, argueRule);
-        } else if (n === 1) {
-          m.coachEjected[p.team] = true;
-          ctx.emit('roll', `Argue the Call: ${n} — "You're outta here!" The coach is ejected and the player is still Sent-off.`, MATCH_RULES.argue);
-        } else if (n === 6) {
-          sentOff = false;
-          ctx.emit('roll', `Argue the Call: ${n} — the referee is swayed; ${label(p)} is not Sent-off.`, MATCH_RULES.argue);
-        } else ctx.emit('roll', `Argue the Call: ${n} — the referee does not care; ${label(p)} is still Sent-off.`, MATCH_RULES.argue);
-      }
-    }
-    if (sentOff && m.bribes[p.team] > 0) {
-      const use = ctx.ask({
-        type: 'bribe',
-        team: p.team,
-        prompt: `Use a Bribe for ${label(p)}? (${m.bribes[p.team]} left)`,
-        options: [
-          { id: 'yes', label: 'Use a Bribe (2+ keeps the player)' },
-          { id: 'no', label: 'Keep the Bribe' },
-        ],
-        rule: MATCH_RULES.bribe,
-      });
-      if (use === 'yes') {
-        m.bribes[p.team] -= 1;
-        const n = d(ctx, 6, p.team);
-        sentOff = n === 1;
-        ctx.emit('roll', `Bribe: ${n} — ${sentOff ? 'the referee pockets it and sends the player off anyway' : `${label(p)} is not Sent-off`}.`, MATCH_RULES.bribe);
-      }
-    }
+    const sentOff = ffbParity(s, 8) ? contestSendOff(ctx, p, 'Secret Weapon') === 'sentOff' : legacySecretWeaponSendOff(ctx, p);
     if (sentOff) {
       p.location = 'sentOff';
       p.pos = null;
@@ -1604,7 +1661,11 @@ function endOfDrive(ctx: Ctx): void {
     const left = s.teams[t].bonusRerolls ?? 0;
     if (left) {
       s.teams[t].rerolls = Math.max(0, s.teams[t].rerolls - left);
-      ctx.emit('note', `${s.teams[t].name}: the unused Brilliant Coaching re-roll is lost (p.48).`, MATCH_RULES.events);
+      if (ffbParity(s, 16)) {
+        ctx.emit('note', `${s.teams[t].name}: unused Team Re-rolls lost at the end of this Drive: ${left}.`, MATCH_RULES.restart);
+      } else {
+        ctx.emit('note', `${s.teams[t].name}: the unused Brilliant Coaching re-roll is lost (p.48).`, MATCH_RULES.events);
+      }
     }
     s.teams[t].bonusRerolls = 0;
   }
@@ -1635,6 +1696,7 @@ function endOfDrive(ctx: Ctx): void {
     // Grak's I'll Carry You: a Crumbleberry still carried when the Drive ends is back in the Reserves Box.
     p.carriedBy = undefined;
     p.carriedFrom = undefined;
+    p.carriedBall = undefined;
   }
   // Skills gained until the end of the Drive (Star Player special rules).
   dropTempSkills(s, 'drive');

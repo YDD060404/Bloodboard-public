@@ -80,6 +80,7 @@ export class LanSession {
     const ping = await this.wakeUp();
     if (!ping) return { ok: false, message: `Cannot reach the match server at ${this.base || location.origin}. Check the address, that the host's server is running and (for a local match) that both devices are on the same network; for an internet match use the https:// address the host gives you. A free host can take up to two minutes to wake up: try again once.` };
     if (!ping.json.bloodboardLan) return { ok: false, message: 'That address is not a Bloodboard match server.' };
+    if ((!this.base || this.base === location.origin) && useMatchingRoom(ping.json)) return { ok: false, code: 'matching_client', message: 'Open the compatible room client to use this room.' };
     this.room = String(ping.json.room ?? '');
     this.mode = ping.json.mode === 'internet' ? 'internet' : 'lan'; this.secure = !!ping.json.secure || location.protocol === 'https:' || this.base.startsWith('https://');
     let r = await this.api('/api/join', { code: o.code, seat: o.seat, name: o.name, token: o.token, client: this.clientInfo() });
@@ -104,7 +105,13 @@ export class LanSession {
         const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 25_000);
         let r;
         try { const x = await fetch(this.url('/api/ping'), { signal: ctl.signal }); r = { status: x.status, json: (await x.json().catch(() => ({}))) as Record<string, unknown> }; } finally { clearTimeout(to); }
-        if (r.json.bloodboardLan) { this.setNote(null); return r; }
+        if (r.json.bloodboardLan && !r.json.handover) { this.setNote(null); return r; }
+        if (r.json.handover) {
+          if (Date.now() - t0 > WAKE_TOTAL_MS) return r;
+          this.setNote('The match room is reconnecting after an update. Keep this tab open.');
+          await sleep(2500);
+          continue;
+        }
         if (!WAKE_STATUS.has(r.status)) { this.setNote(null); return r; }
       } catch { /* network error or timeout: treat like waking, up to the limit */ }
       if (Date.now() - t0 > WAKE_TOTAL_MS) { this.setNote(null); return null; }
@@ -305,10 +312,26 @@ export async function restoreLan(app: App): Promise<void> {
   if (!s || (app.lan && app.lan.status !== 'closed')) return;
   const l = new LanSession(app);
   const r = await l.join({ base: s.base, token: s.token, name: s.name });
-  if (r.ok) { app.lan = l; app.emit(); } else { if (r.code === 'unauthorized') writeSaved(null); app.toast(r.message, 'error'); }
+  if (r.ok) { app.lan = l; app.emit(); }
+  else if (r.code !== 'matching_client') { if (r.code === 'unauthorized') writeSaved(null); app.toast(r.message, 'error'); }
 }
 
-export function openLan(app: App): void { app.set({ modal: { kind: 'lan' } }); }
+let matchingRoomPath: string | null = null;
+function useMatchingRoom(info: Record<string, unknown>): boolean {
+  matchingRoomPath = info.roomUiPath === '/room/r7/' && info.rulesHash !== E.BUILD_FINGERPRINT.rulesHash ? '/room/r7/' : null;
+  return matchingRoomPath !== null;
+}
+
+export function openLan(app: App): void {
+  app.set({ modal: { kind: 'lan' } });
+  if (location.protocol.startsWith('http')) {
+    void fetch('/api/ping', { cache: 'no-store' }).then(r => r.ok ? r.json() : {}).then(info => {
+      const previous = matchingRoomPath;
+      useMatchingRoom(info);
+      if (previous !== matchingRoomPath && app.st.modal?.kind === 'lan') app.emit();
+    }).catch(() => {});
+  }
+}
 
 let form = { code: '', name: '', seat: 'A' as Seat, server: '' };
 /** Shown on the join form while a sleeping free host wakes (the session is not attached to the app yet at that point). */
@@ -350,6 +373,13 @@ export function lanModal(app: App) {
   const saved = readSaved() ?? (l && l.token && l.status === 'closed' ? { seat: l.seat } : null);
   const resume = saved ? h('button', { class: 'btn primary', id: 'lan-resume', onclick: () => void restoreLan(app) }, `Reconnect as Player ${saved.seat === 'A' ? '1' : saved.seat === 'B' ? '2' : 'Spectator'}`) : null;
   const sameOrigin = location.protocol.startsWith('http');
+  if (sameOrigin && matchingRoomPath) {
+    return shell(app, 'Network match', [
+      h('p', { class: 'small' }, 'The current room is using an earlier rules revision. Open its compatible client to keep playing.'),
+      h('a', { class: 'btn primary', id: 'lan-matching-client', href: '/network/', target: '_blank', rel: 'noopener' }, 'Open the network room'),
+      h('button', { class: 'btn', onclick: () => app.set({ modal: null }) }, 'Close'),
+    ]);
+  }
   const inCode = h('input', { id: 'lan-code', value: form.code, placeholder: 'ROOM CODE', autocomplete: 'off', maxlength: '24', 'aria-label': 'Room code' }) as HTMLInputElement;
   const inName = h('input', { id: 'lan-name', value: form.name, placeholder: 'Your name', maxlength: '40', 'aria-label': 'Your name' }) as HTMLInputElement;
   const inServer = h('input', { id: 'lan-server', value: form.server, placeholder: sameOrigin ? 'blank = this server' : 'http://192.168.1.20:8787', 'aria-label': 'Server address' }) as HTMLInputElement;

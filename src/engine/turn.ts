@@ -1,15 +1,16 @@
 import { askSportsEspionage } from './desperate';
 import { rulesFor } from './variant';
-import { adjacent, dist, fmt, inScoringEndZone, neighbours } from './board';
+import { adjacent, dist, eq, fmt, inScoringEndZone, neighbours } from './board';
 import { ActionStop, Ctx } from './context';
 import { checkTouchdown } from './ball';
 import { goDown } from './injury';
+import { hasPrayer, trapdoors } from './prayers';
 import { animalSavagery, bloodlust, bloodlustEnd, needsSquigRageRoll, takeRoot } from './traits';
 import { rollTest } from './roll';
 import { R } from './rules';
 import { ballHolder, canUse, ffbParity, findPlayer, hasBall, hasSkill, hasTackleZone, label, markersOf, other, pitchPlayers, playerAt } from './state';
-import type { Activation, ActionType, Coord, GameState, Player, SpecialId } from './types';
-import { askStar, dropTempSkills, spendStar, starOnDeclare, starReady } from './stars';
+import type { Activation, ActionType, Coord, GameState, Player, SpecialId, TeamId } from './types';
+import { askStar, dropTempSkills, spendStar, starOf, starOnDeclare, starReady } from './stars';
 import { setDownCarried } from './starActions';
 
 export const ACTIVATION_TRAITS = ['boneHead', 'reallyStupid', 'unchannelledFury', 'animalSavagery', 'bloodlust', 'takeRoot'];
@@ -24,6 +25,7 @@ export function canScoreWithoutDice(s: GameState, p: Player): boolean {
   if (ACTIVATION_TRAITS.some((t) => hasSkill(p, t)) || needsSquigRageRoll(s, p)) return false;
   if (inScoringEndZone(p.team, p.pos)) return true;
   const budget = p.ma;
+  const liveTrapdoors = ffbParity(s, 10) && (hasPrayer(s, 'A', 1) || hasPrayer(s, 'B', 1)) ? trapdoors(s) : [];
   const seen = new Map<string, number>();
   const q: Array<{ c: Coord; d: number }> = [{ c: p.pos, d: 0 }];
   seen.set(`${p.pos.x},${p.pos.y}`, 0);
@@ -38,6 +40,7 @@ export function canScoreWithoutDice(s: GameState, p: Player): boolean {
       if (seen.has(k)) continue;
       const occ = playerAt(s, n);
       if (occ && occ.id !== p.id) continue;
+      if (liveTrapdoors.some((trap) => eq(trap, n))) continue;
       seen.set(k, d + 1);
       q.push({ c: n, d: d + 1 });
     }
@@ -126,6 +129,8 @@ export function startActivation(ctx: Ctx, p: Player, action: ActionType, blitzTa
     over: false,
   };
   if (action === 'special' && special) act.special = special;
+  // Time-out can repeat the printed turn number. Per-activation powers refresh when a new activation starts.
+  if (ffbParity(s, 17) && starOf(p)?.rule.per === 'activation') delete p.starUsed;
   p.activated = true;
   // The next Turn has begun: no more Wizard spells for the gap before it (p.149).
   s.turn.betweenTurns = false;
@@ -237,6 +242,18 @@ export function endTurn(ctx: Ctx, reason: 'voluntary' | 'turnover'): void {
     finishDrive(ctx);
     return;
   }
+  resolveEndOfTurnStatuses(ctx, team);
+  ctx.emit('turn', `${s.teams[team].name} Turn ${s.teams[team].turn} ends${reason === 'turnover' ? ' (Turnover)' : ''}.`, reason === 'turnover' ? R.turnover : R.turn);
+  // Sevens Desperate Measure Sports Espionage (Spike! 22 p.15): two Team Re-rolls once the Turnover is resolved.
+  if (reason === 'turnover') askSportsEspionage(ctx, team);
+  startNextTurn(ctx);
+  // "At the end of any Turn, before the next Turn begins" (Sports-Wizard, p.149): open until the next activation.
+  s.turn.betweenTurns = true;
+  s.turn.wizardDeclined = [];
+}
+
+function resolveEndOfTurnStatuses(ctx: Ctx, team: TeamId): void {
+  const s = ctx.s;
   // Stunned players that started this Turn Stunned roll over (p.39).
   for (const id of s.turn.stunnedAtStart) {
     const p = findPlayer(s, id);
@@ -265,13 +282,6 @@ export function endTurn(ctx: Ctx, reason: 'voluntary' | 'turnover'): void {
       }) === 'yes')) q.stance = 'standing';
     }
   }
-  ctx.emit('turn', `${s.teams[team].name} Turn ${s.teams[team].turn} ends${reason === 'turnover' ? ' (Turnover)' : ''}.`, reason === 'turnover' ? R.turnover : R.turn);
-  // Sevens Desperate Measure Sports Espionage (Spike! 22 p.15): two Team Re-rolls once the Turnover is resolved.
-  if (reason === 'turnover') askSportsEspionage(ctx, team);
-  startNextTurn(ctx);
-  // "At the end of any Turn, before the next Turn begins" (Sports-Wizard, p.149): open until the next activation.
-  s.turn.betweenTurns = true;
-  s.turn.wizardDeclined = [];
 }
 
 export function startNextTurn(ctx: Ctx): void {
@@ -297,18 +307,36 @@ export function startNextTurn(ctx: Ctx): void {
   ctx.emit('turn', `${s.teams[next].name} Turn ${s.teams[next].turn} begins.`, R.turn, { team: next, turn: s.teams[next].turn });
 }
 
-export function finishDrive(ctx: Ctx): void {
+export function finishDrive(ctx: Ctx, wizardTeam?: TeamId): void {
   const s = ctx.s;
   const td = ctx.touchdown;
   if (!td || s.phase === 'touchdown') return;
+  const wizardGap = wizardTeam !== undefined && ffbParity(s, 9) && s.phase === 'play' && s.turn.betweenTurns;
+  const activeTeam = ffbParity(s, 8) && s.phase === 'kickoff' ? null : s.turn.active;
+  const duringTeamTurn = wizardGap ? wizardTeam : activeTeam;
+  const regularTurn = !wizardGap && s.phase === 'play' && (!s.turn.betweenTurns || ctx.turnEnded);
+  if (wizardGap) {
+    // FUMBBL resolves a wizard-induced touchdown with the casting coach selected, before the next Turn starts.
+    s.teams[s.turn.active].turn -= 1;
+  } else if (ffbParity(s, 9) && regularTurn && duringTeamTurn) {
+    resolveEndOfTurnStatuses(ctx, duringTeamTurn);
+  }
   ctx.turnEnded = true;
   s.phase = 'touchdown';
   s.turn.activation = null;
   // The Turn that scored has ended: a Sports-Wizard may still cast before the next Drive (p.149).
   s.turn.betweenTurns = true;
   s.turn.wizardDeclined = [];
-  s.touchdown = { team: td.team, playerId: td.playerId, duringTeamTurn: s.turn.active };
+  s.touchdown = { team: td.team, playerId: td.playerId, duringTeamTurn };
   ctx.emit('turn', `The Drive ends with a Touchdown for ${s.teams[td.team].name}. Score ${s.teams.A.name} ${s.teams.A.score} – ${s.teams.B.score} ${s.teams.B.name}.`, R.touchdown);
+  // An own-turn touchdown is itself a Turnover (p.80), so a Sevens coach can use Sports Espionage after it.
+  if (ffbParity(s, 11) && regularTurn && ctx.turnover && duringTeamTurn === td.team) askSportsEspionage(ctx, td.team);
+  // A touchdown during the opposition Turn consumes the scorer's next Turn in this half (p.80).
+  const scorer = s.teams[td.team];
+  if (s.match && ffbParity(s, 8) && duringTeamTurn && duringTeamTurn !== td.team && scorer.turn < rulesFor(s).turnsPerHalf) {
+    scorer.turn += 1;
+    ctx.emit('turn', `${scorer.name} skips Turn ${scorer.turn} after scoring during the opposition Turn.`, R.tdOpponentTurn);
+  }
 }
 
 /** Forego Activation (p.52): the player is not activated; Stalling still applies. */

@@ -339,6 +339,22 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "concedeWithoutPenalty"
+            },
+            "team": {
+              "$ref": "#/$defs/TeamId"
+            }
+          },
+          "required": [
+            "kind",
+            "team"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "coachChange"
             },
             "team": {
@@ -1222,6 +1238,7 @@
           ]
         },
         "touchdown": {
+          "description": "A kick-off touchdown happens before either team's Turn.",
           "type": "object",
           "properties": {
             "team": {
@@ -1231,7 +1248,17 @@
               "type": "string"
             },
             "duringTeamTurn": {
-              "$ref": "#/$defs/TeamId"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "const": "A"
+                },
+                {
+                  "const": "B"
+                }
+              ]
             }
           },
           "required": [
@@ -1411,6 +1438,47 @@
           "additionalProperties": false
         }
       ]
+    },
+    "LeagueInjury": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "type": "string"
+        },
+        "characteristic": {
+          "description": "The rolled characteristic, also when at its worst value (Miss Next Game only).",
+          "type": "string",
+          "enum": [
+            "ma",
+            "st",
+            "ag",
+            "pa",
+            "av"
+          ]
+        },
+        "gettingEven": {
+          "description": "Hatred keyword actually gained for this wound after the Getting Even roll and coach choice (p.68).",
+          "type": "string"
+        },
+        "sourcePlayerId": {
+          "type": "string"
+        },
+        "sourceKeywords": {
+          "description": "Eligible Getting Even keywords (p.68) of the player who caused the injury.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "crowdPusherId": {
+          "description": "A crowd injury may have a known pusher, separately from a direct player cause.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "additionalProperties": false
     },
     "Location": {
       "type": "string",
@@ -1715,6 +1783,22 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "concedeWithoutPenalty"
+            },
+            "team": {
+              "$ref": "#/$defs/TeamId"
+            }
+          },
+          "required": [
+            "kind",
+            "team"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "coachChange"
             },
             "team": {
@@ -1900,6 +1984,25 @@
             "A",
             "B"
           ],
+          "additionalProperties": false
+        },
+        "missedForInjury": {
+          "description": "Saved-team player ids who sat out this fixture to recover from an injury.",
+          "type": "object",
+          "properties": {
+            "A": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "B": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
           "additionalProperties": false
         },
         "mirror": {
@@ -2671,6 +2774,36 @@
                 "B"
               ],
               "additionalProperties": false
+            },
+            "concession": {
+              "description": "No-penalty concession (Sevens p.10): record the played score for the post-game sequence.",
+              "type": "object",
+              "properties": {
+                "team": {
+                  "$ref": "#/$defs/TeamId"
+                },
+                "playedScore": {
+                  "type": "object",
+                  "properties": {
+                    "A": {
+                      "type": "number"
+                    },
+                    "B": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "A",
+                    "B"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "team",
+                "playedScore"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -2948,6 +3081,10 @@
           "type": "number"
         },
         "pFumble": {
+          "type": "number"
+        },
+        "pSafePass": {
+          "description": "A natural 1 kept by Safe Pass, under the preview's decision policy.",
           "type": "number"
         },
         "interceptorsIfAccurate": {
@@ -3303,6 +3440,24 @@
           "description": "Casualty table result, for display (p.67).",
           "type": "string"
         },
+        "casualtyResults": {
+          "description": "Separate final Casualties from simultaneous hits, in hit order. casualtyResult remains the worst.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "nigglingInjuries": {
+          "description": "Niggling Injuries carried into this League game (p.67).",
+          "type": "number"
+        },
+        "leagueInjuries": {
+          "description": "Final, unhealed wounds for post-game League roster updates.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LeagueInjury"
+          }
+        },
         "defId": {
           "description": "Match play: id of the player in the saved team (TeamDef) this player came from.",
           "type": "string"
@@ -3410,8 +3565,12 @@
           "type": "string"
         },
         "carriedFrom": {
-          "description": "Where the carried player was picked up (fallback for setting them down).",
+          "description": "The last square of the carrier (for older rules revisions, where the partner was picked up).",
           "$ref": "#/$defs/Coord"
+        },
+        "carriedBall": {
+          "description": "Crumbleberry retains possession while carried, with no ball on the pitch until set down.",
+          "type": "boolean"
         },
         "frog": {
           "description": "Sports-Wizard's Zap! (p.149): turned into a Frog until the end of the Drive — the player's own profile, restored then.",
@@ -4048,7 +4207,6 @@
       ]
     },
     "TeamId": {
-      "description": "Bloodboard rules engine — core data formats.\n\nEverything in this file is plain JSON-serialisable data. The engine never\nstores functions or class instances in the game state, so a state can be\nsaved, reloaded, diffed, or handed to an external agent (e.g. Claude or\nCodex) without loss. See docs/INTERFACE.md for the full contract.",
       "type": "string",
       "enum": [
         "A",

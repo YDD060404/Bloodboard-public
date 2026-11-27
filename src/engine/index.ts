@@ -105,7 +105,8 @@ export {
 } from './teaching';
 export { assistReason } from './block';
 export { movementBudget, reachableSquares, safestRoute, dodgeChance, rushChance, jumpOptions, type MovementBudget, type ReachSquare, type Route, type RouteOptions, type JumpOption } from './routes';
-export { sppTotal, matchSpp, raisedDead, postGameSpp, defaultMvpNominees, applyMatchSpp, mvpEligible, matchKey, plagueHireOffer, type PostGameRow } from './spp';
+export { casualtyDescription } from './injury';
+export { raisedHireCandidates, journeymanHireOffers, sppTotal, matchSpp, raisedDead, postGameSpp, defaultMvpNominees, applyMatchSpp, mvpEligible, matchKey, leagueInjuriesFor, plagueHireOffer, type PostGameRow } from './spp';
 export {
   SKILL_TABLE,
   ADVANCEMENT_COSTS,
@@ -114,6 +115,8 @@ export {
   CAT_NAME,
   CHAR_LABEL,
   CHAR_TABLE,
+  lastingInjuryCharacteristic,
+  worsenedCharacteristic,
   MAX_ADVANCEMENTS,
   SPP_AWARD,
   sppAward,
@@ -161,3 +164,5 @@ export {
   type Constraints, type Rubric, type RubricComponent, type ReferenceLine, type ImportReport, type AuthorOptions, type AttemptProgress,
 } from './training';
 export { applyWireUpdate, type WireUpdate } from './lan';
+
+export { sevensPostgamePlayers, sevensSkills, sevensAdvancementCategories, sevensLeagueTreasury, startSevensPostgame, sevensSecondaryPlayer, sevensSecondarySkills, sevensAdvance, finishSevensPostgame, startSevensRedraft, sevensRedraftCost, finishSevensRedraft } from './sevensLeague';

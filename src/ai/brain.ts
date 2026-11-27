@@ -1114,6 +1114,10 @@ export function matchStepFor(s: GameState, team: TeamId, _style: AIStyle): { inp
   if (s.phase === 'driveSetup') {
     const settingUp = m.kicking && m.setupDone[m.kicking] ? other(m.kicking) : m.kicking;
     if (settingUp !== team) return null;
+    const concede = { kind: 'concedeWithoutPenalty', team } as const;
+    if (s.variant === 'sevens' && !E.setupCandidates(s, team).length && !E.matchInputReason(s, concede)) {
+      return { input: concede, why: 'No players are available to field. Concede without penalty.' };
+    }
     if (!starterSelection.on) return { input: { kind: 'setupTeam', team, positions: E.defaultFormation(s, team) }, why: 'Standard set-up: three on the Line of Scrimmage, the rest in a compact block behind.' };
     const f = E.builtinFormation(s, team);
     return { input: { kind: 'setupTeam', team, positions: f.positions }, why: `Set-up: ${f.why}` };

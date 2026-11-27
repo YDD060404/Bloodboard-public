@@ -9,10 +9,10 @@ import { rulesFor } from './variant';
 import { adjacent, fmt } from './board';
 import { bounce } from './ball';
 import { ActionStop, Ctx, IllegalAction } from './context';
-import { checkLeaderLoss, goDown, injuryRoll, moveOffPitch, type ModSource } from './injury';
+import { checkLeaderLoss, goDown, injuryRoll, moveOffPitch, oldPro, useDwarfenGrit, type ModSource } from './injury';
 import { rollTest } from './roll';
 import { R } from './rules';
-import { canUse, faq2026, hasBall, hasSkill, hasTackleZone, label, markersOf, pitchPlayers } from './state';
+import { canUse, faq2026, ffbParity, hasBall, hasSkill, hasTackleZone, label, markersOf, pitchPlayers } from './state';
 import type { Activation, Coord, GameState, Player, TeamId } from './types';
 
 export const FOUL_RULE = { page: 69, title: 'Foul Actions' };
@@ -68,11 +68,10 @@ function ejectCoach(s: GameState, team: TeamId): void {
 /**
  * A player is Sent-off (p.69): Argue the Call, then a Bribe if the team has
  * one (p.144). Returns the outcome; the caller applies Turnovers:
- *  - 'sentOff'  : removed from the game;
- *  - 'argued'   : Argue the Call succeeded — not Sent-off, but a Foul still causes a Turnover;
- *  - 'bribed'   : a Bribe worked — not Sent-off and no Turnover.
+ * 'sentOff' requires removal by the caller. During a Foul, only 'bribed'
+ * avoids the Turnover.
  */
-export function sendOff(ctx: Ctx, p: Player, why: string): 'sentOff' | 'argued' | 'bribed' {
+export function contestSendOff(ctx: Ctx, p: Player, why: string): 'sentOff' | 'argued' | 'bribed' {
   const s = ctx.s;
   let result: 'sentOff' | 'argued' | 'bribed' = 'sentOff';
   // Blood Bowl Sevens: the Amateur Referees table (Spike! 22 p.13) — 5-6 keeps the player, and no coach is ever ejected.
@@ -148,6 +147,12 @@ export function sendOff(ctx: Ctx, p: Player, why: string): 'sentOff' | 'argued' 
       ctx.emit('roll', `Bribe: ${r.faces[0]} — ${result === 'bribed' ? `${label(p)} is not Sent-off` : 'the referee pockets it and sends the player off anyway'}.`, BRIBE_RULE);
     }
   }
+  return result;
+}
+
+export function sendOff(ctx: Ctx, p: Player, why: string): ReturnType<typeof contestSendOff> {
+  const s = ctx.s;
+  const result = contestSendOff(ctx, p, why);
   if (result === 'sentOff') {
     const from = p.pos ? { ...p.pos } : null;
     const hadBall = hasBall(s, p);
@@ -188,7 +193,7 @@ export function performFoul(ctx: Ctx, p: Player, target: Player, act: Activation
     if (!kb.success) {
       ctx.emit('status', 'Kick-back! The chainsaw bucks and the fouler is Knocked Down.', { page: 126, title: 'Chainsaw' });
       act.over = true;
-      goDown(ctx, p, { kind: 'knockedDown', reason: 'chainsaw Kick-back' });
+      goDown(ctx, p, { kind: 'knockedDown', chainsawKickBack: true, reason: 'chainsaw Kick-back' });
       throw new ActionStop('kick-back');
     }
   }
@@ -235,9 +240,19 @@ export function performFoul(ctx: Ctx, p: Player, target: Player, act: Activation
   let ar = armourRoll();
   let sum = ar.value.sum + fixed;
   let broken = sum >= target.av;
+  let rerolled = false;
   ctx.emit('roll', `Foul Armour Roll for ${label(target)}: ${ar.faces[0]}+${ar.faces[1]}=${ar.value.sum}${modTxt} → ${sum} vs AV ${target.av}+ — ${broken ? 'armour broken' : 'armour holds'}${ar.value.dbl ? ' (a natural double!)' : ''}.`, rule, { playerId: target.id, faces: ar.faces, av: target.av, broken, armour: true, foul: true });
+  if (ffbParity(s, 12)) {
+    const faces = oldPro(ctx, p, target, ar.faces, broken, (a, b) => a + b + fixed >= target.av, true);
+    if (faces) {
+      ar = { faces, value: { sum: faces[0] + faces[1], dbl: faces[0] === faces[1] } };
+      sum = ar.value.sum + fixed;
+      broken = sum >= target.av;
+      rerolled = true;
+    }
+  }
   // Lone Fouler (p.130): re-roll a failed Armour Roll when nobody gives an assist.
-  if (!broken && lone) {
+  if (!rerolled && !broken && lone) {
     const c = ctx.ask({
       type: 'reroll',
       team: p.team,
@@ -253,11 +268,13 @@ export function performFoul(ctx: Ctx, p: Player, target: Player, act: Activation
       ar = armourRoll();
       sum = ar.value.sum + fixed;
       broken = sum >= target.av;
+      rerolled = true;
       ctx.emit('roll', `Lone Fouler re-roll: ${ar.faces[0]}+${ar.faces[1]}=${ar.value.sum}${modTxt} → ${sum} — ${broken ? 'armour broken' : 'armour holds'}${ar.value.dbl ? ' (a natural double!)' : ''}.`, { page: 130, title: 'Lone Fouler' }, { playerId: target.id, faces: ar.faces, av: target.av, broken, armour: true, foul: true });
     }
   }
   // Dirty Player (p.127): +1 to the Armour Roll (if it breaks the armour) or keep it for the Injury Roll.
-  if (!broken && dpSource && !ihs && sum + 1 >= target.av) {
+  const applyDirtyPlayer = (): void => {
+    if (broken || !dpSource || ihs || sum + 1 < target.av) return;
     const c = ctx.ask({
       type: 'dirtyPlayer',
       team: p.team,
@@ -274,6 +291,15 @@ export function performFoul(ctx: Ctx, p: Player, target: Player, act: Activation
       broken = true;
       ctx.emit('roll', `Dirty Player +1 applied to the Armour Roll → ${sum + 1} — armour broken.`, { page: 127, title: 'Dirty Player' }, { playerId: target.id, armour: true, broken: true, foul: true });
     }
+  };
+  applyDirtyPlayer();
+  if (ffbParity(s, 12) && !rerolled && broken && useDwarfenGrit(ctx, target, sum + (dpSource?.used ? 1 : 0))) {
+    ar = armourRoll();
+    sum = ar.value.sum + fixed;
+    broken = sum >= target.av;
+    if (dpSource) dpSource.used = false;
+    ctx.emit('roll', `Dwarfen Grit re-roll: ${ar.faces[0]}+${ar.faces[1]}=${ar.value.sum}${modTxt} → ${sum} — ${broken ? 'armour broken' : 'armour holds'}${ar.value.dbl ? ' (a natural double!)' : ''}.`, rule, { playerId: target.id, faces: ar.faces, av: target.av, broken, armour: true, foul: true });
+    applyDirtyPlayer();
   }
   let doubled = ar.value.dbl;
   // Sneaky Git (p.136): no Sent-off for a double on the Armour Roll if the armour is not broken.

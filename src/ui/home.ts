@@ -35,15 +35,13 @@ function quickStart(app: App, mode: SetupMode) {
 function modeCard(app: App, mode: 'league' | 'tournament' | 'exhibition', title: string, text: string, extra: HTMLElement[] = []): HTMLElement {
   const cfg = modeCfg(mode);
   const format = cfg.format;
-  const quickLabel = mode === 'league' ? 'Play League match' : `${format === 'sevens' ? 'Sevens ' : ''}${MODE_LABEL[mode]} match`;
+  const quickLabel = mode === 'league' ? `Play ${format === 'sevens' ? 'Sevens ' : ''}League match` : `${format === 'sevens' ? 'Sevens ' : ''}${MODE_LABEL[mode]} match`;
   return h(
     'div',
     { class: 'modecard', id: `card-${mode}` },
     h('h2', null, uiIcon(mode), title),
     h('p', null, text),
-    mode === 'league'
-      ? null
-      : h(
+    h(
           'div',
           { class: 'seg small', id: `${mode}-format` },
           (['standard', 'sevens'] as const).map((f) => h('button', { class: `segbtn ${format === f ? 'on' : ''}`, id: `${mode}-format-${f}`, onclick: () => { cfg.format = f; if (!cfg.budgetCustom) cfg.budget = f === 'sevens' ? 600_000 : mode === 'tournament' ? 1_100_000 : 1_000_000; saveSetupStore(); app.emit(); } }, f === 'sevens' ? 'Sevens' : '11-a-side')),
@@ -58,7 +56,7 @@ function modeCard(app: App, mode: 'league' | 'tournament' | 'exhibition', title:
     h(
       'div',
       { class: 'btnrow' },
-      h('button', { class: 'btn small', id: `mode-${mode}`, onclick: () => app.set({ screen: 'teams', teamKind: mode, teamFormat: mode === 'league' ? 'standard' : format, teamEdit: null }) }, `${MODE_LABEL[mode]} teams`),
+      h('button', { class: 'btn small', id: `mode-${mode}`, onclick: () => app.set({ screen: 'teams', teamKind: mode, teamFormat: format, teamEdit: null }) }, `${MODE_LABEL[mode]} teams`),
       ...extra,
     ),
   );
@@ -133,7 +131,7 @@ export function renderHome(app: App): HTMLElement {
     h(
       'div',
       { class: 'modes' },
-      modeCard(app, 'league', 'League', 'Your saved League teams with their team state — players, injuries, Star Player Points and advancement (pp.96-97) — played 11-a-side, with the pre-match Journeymen, Petty Cash and Inducements (Star Players for hire, p.94).'),
+      modeCard(app, 'league', 'League', 'Play with saved teams. Eleven-a-side uses Star Player Points. In Sevens, one player gains a randomly determined skill after each fixture.'),
       modeCard(app, 'tournament', 'Tournament', 'Matched Play: a Team Draft Budget and Skill Points by Tier (official May 2026 Tiers; Mega-stars) — 11-a-side (rulebook pp.110-113) or Sevens (Spike! 22 pp.18-19).'),
       modeCard(app, 'exhibition', 'Exhibition', 'One-off matches with drafted teams and no purchased skills (pp.114-117). Also the All-Star Match (Star Players only — a custom variant) and the Tactical board.', [
         h('button', { class: 'btn small', id: 'mode-allstar', title: 'All-Star Match: two squads of Star Players (custom Exhibition variant)', onclick: () => openSetup(app, 'allstar') }, uiIcon('star'), '★ All-Star Match'),

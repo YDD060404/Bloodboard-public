@@ -22,6 +22,8 @@ export interface TestSpec {
   label: string;
   target: number;
   mods: Mod[];
+  /** Resolve modifiers whose effect depends on other modifiers selected for the same roll. */
+  effectiveMods?: (selected: Mod[]) => Mod[];
   rule: RuleRef;
   /** Outcome for a natural roll and a total modifier. Default: 'S' / 'F'. */
   outcome?: (natural: number, mod: number) => string;
@@ -110,20 +112,42 @@ export function useTeamReroll(ctx: Ctx, team: TeamId, what = ''): void {
   const bonus = (t.bonusRerolls ?? 0) > 0;
   spendTeamReroll(t);
   ctx.emit('reroll', `Team Re-roll used${what} (${t.rerolls} Team Re-roll${t.rerolls === 1 ? '' : 's'} left).`, R.rerolls);
+  applyCaptainRefund(ctx, team, () => {
+    t.rerolls += 1;
+    if (bonus) t.bonusRerolls = (t.bonusRerolls ?? 0) + 1;
+  });
+}
+
+function applyCaptainRefund(ctx: Ctx, team: TeamId, refund: () => void): void {
   const cap = captainOnPitch(ctx.s, team);
   if (!cap) return;
   const r = ctx.roll({ dice: [6], interpret: ([n]) => (n === 6 ? 'S' : 'F'), cacheKey: 'captain6', by: team, judge: (v) => (v === 'S' ? 1 : -1) });
   const free = r.value === 'S';
-  if (free) {
-    t.rerolls += 1;
-    if (bonus) t.bonusRerolls = (t.bonusRerolls ?? 0) + 1;
-  }
+  if (free) refund();
   ctx.emit('roll', `Team Captain ${label(cap)}: rolled ${r.faces[0]} — ${free ? 'a natural 6, the Team Re-roll is free' : 'the Team Re-roll is spent'}.`, CAPTAIN_RULE, { playerId: cap.id, captainFree: free });
+}
+
+/** Leader follows the ordinary Team Re-roll rules (p.130), including Team Captain (p.155). */
+export function useLeaderReroll(ctx: Ctx, team: TeamId, onBlock = false): void {
+  const t = ctx.s.teams[team];
+  t.leaderReroll = false;
+  const message = onBlock
+    ? `Leader Re-roll used on the block dice (${t.rerolls} left).`
+    : `Leader Re-roll used (${t.rerolls} Team Re-roll${t.rerolls === 1 ? '' : 's'} left).`;
+  ctx.emit('reroll', message, R.rerolls);
+  if (ffbParity(ctx.s, 13)) {
+    applyCaptainRefund(ctx, team, () => { t.leaderReroll = true; });
+  }
+}
+
+function canSpendTeamReroll(s: GameState, team: TeamId): boolean {
+  // The ball lands after the kick-off event (p.49). Charge! activations remain in play and may re-roll (May 2026 FAQ).
+  return s.turn.active === team && (s.phase !== 'kickoff' || !ffbParity(s, 10));
 }
 
 /** Team Mascot (Inducement, p.144): its extra Team Re-roll can be used by the active team this half. */
 export function mascotAvailable(ctx: Ctx, team: TeamId): boolean {
-  return ctx.s.turn.active === team && !!ctx.s.teams[team].mascotReroll;
+  return canSpendTeamReroll(ctx.s, team) && !!ctx.s.teams[team].mascotReroll;
 }
 
 /** Team Mascot: roll a D6 before using its Team Re-roll — 4+ it is used (and spent), 1-3 it is lost for this half. */
@@ -153,7 +177,7 @@ export function mascotCaptainFree(ctx: Ctx, team: TeamId): boolean {
 
 export function teamRerollsAvailable(ctx: Ctx, p: Player): { team: boolean; leader: boolean } {
   const s = ctx.s;
-  if (s.turn.active !== p.team) return { team: false, leader: false };
+  if (!canSpendTeamReroll(s, p.team)) return { team: false, leader: false };
   const t = s.teams[p.team];
   return { team: t.rerolls > 0, leader: t.leaderReroll && leaderOnPitch(s, p.team) };
 }
@@ -167,10 +191,54 @@ export function lonerValue(p: Player): number | undefined {
   return hasSkill(p, 'loner') ? skillValue(p, 'loner') ?? 4 : undefined;
 }
 
+/** Spend a chosen Team Re-roll and, if necessary, check Loner. The Mascot's 4+ has already succeeded. */
+export function grantTestTeamReroll(ctx: Ctx, p: Player, choice: string): boolean {
+  if (choice === 'team') useTeamReroll(ctx, p.team);
+  else if (choice === 'leader') useLeaderReroll(ctx, p.team);
+  else if (faq2026(ctx.s)) mascotCaptainFree(ctx, p.team);
+  const lonerX = lonerValue(p);
+  if (!lonerX) return true;
+  const lr = ctx.roll({ dice: [6], interpret: ([n]) => (n >= lonerX ? 'S' : 'F'), cacheKey: `loner${lonerX}`, by: p.team, judge: (v) => (v === 'S' ? 1 : -1) });
+  ctx.emit('roll', `Loner (${lonerX}+): rolled ${lr.faces[0]} — ${lr.value === 'S' ? 'the re-roll can be used' : 'the Team Re-roll is lost'}.`, { page: 131, title: 'Loner' });
+  return lr.value === 'S';
+}
+
+export function testTeamRerollOptions(ctx: Ctx, p: Player, what: string): DecisionOption[] {
+  const available = teamRerollsAvailable(ctx, p);
+  const options: DecisionOption[] = [];
+  if (available.team) options.push({ id: 'team', label: `Use a Team Re-roll on the ${what}` });
+  if (available.leader) options.push({ id: 'leader', label: `Use the Leader Re-roll on the ${what}` });
+  if (mascotAvailable(ctx, p.team)) options.push({ id: 'mascot', label: `Use the Team Mascot on the ${what} (4+ first)` });
+  return options;
+}
+
+/** The Pro 3+ is a separate die (pp.33, 133). A Team Re-roll can retry that check once. */
+export function rerollFailedProCheck(ctx: Ctx, p: Player): boolean {
+  if (!ffbParity(ctx.s, 16)) return false;
+  for (;;) {
+    const options = testTeamRerollOptions(ctx, p, 'Pro check');
+    if (!options.length) return false;
+    const loner = lonerValue(p);
+    const choice = ctx.ask({
+      type: 'reroll', team: p.team, rule: R.rerolls,
+      prompt: `${label(p)} failed Pro. Re-roll the Pro check (3+)${loner ? ` after a Loner ${loner}+ check` : ''}?`,
+      options: [...options, { id: 'none', label: 'Keep the failed Pro check' }],
+      context: { kind: 'proCheck', playerId: p.id, target: 3 },
+    });
+    if (choice === 'none') return false;
+    if (choice === 'mascot' && !mascotCheck(ctx, p.team)) continue;
+    if (!grantTestTeamReroll(ctx, p, choice)) return false;
+    const retry = ctx.roll({ dice: [6], interpret: ([n]) => n >= 3 ? 'S' : 'F', cacheKey: 'pro3', by: p.team, judge: (v) => v === 'S' ? 1 : -1 });
+    ctx.emit('roll', `Pro check re-rolled: ${retry.faces[0]} — ${retry.value === 'S' ? 'the original die is re-rolled' : 'the original die stands'}.`, { page: 133, title: 'Pro' });
+    return retry.value === 'S';
+  }
+}
+
 export function rollTest(ctx: Ctx, spec: TestSpec): TestResult {
   const outcomeOf = spec.outcome ?? ((n: number, m: number) => (d6Success(n, spec.target, m) ? 'S' : 'F'));
   const isSuccess = spec.isSuccess ?? ((o: string) => o === 'S');
-  let mods = spec.mods;
+  const effectiveMods = spec.effectiveMods ?? ((selected: Mod[]) => selected);
+  let mods = effectiveMods(spec.mods);
   let mod = modSum(mods);
   const late = spec.lateMalus;
   const bonus = spec.bonus;
@@ -213,7 +281,7 @@ export function rollTest(ctx: Ctx, spec: TestSpec): TestResult {
     [[]],
   );
   const buildChoices = (available: Mod[]) => combinations.map((off) => {
-    const selected = available.filter((m) => !m.optionalSkill || !off.includes(m.optionalSkill));
+    const selected = effectiveMods(available.filter((m) => !m.optionalSkill || !off.includes(m.optionalSkill)));
     return { off, mods: selected, mod: modSum(selected) };
   });
   const withOpposition = buildChoices(spec.mods);
@@ -338,12 +406,19 @@ export function rollTest(ctx: Ctx, spec: TestSpec): TestResult {
   // (+ST to a Passing Ability Test, p.208), Jordell Freshbreeze's Swift as the Breeze (a Dodge, Leap or Rush passes on
   // a 2+, p.203): once per game each, chosen after seeing the roll.
   const offerStar = () => {
-    if (isSuccess(outcome)) return;
-    if (sb && v.g !== undefined && isSuccess(v.g) && starReady(ctx.s, spec.player, sb.id)) {
-      if (askStar(ctx, spec.player, `${spec.label}: rolled ${natural}. Apply +${sb.value} (${sb.what}) to succeed?`, `Use it: +${sb.value}`, true, 'Keep it for later')) {
-        spendStar(ctx, spec.player, `+${sb.value} to ${spec.label} — ${natural} counts as ${shownD6(ctx.s, natural + mod + sb.value)}.`);
+    const revised = ffbParity(ctx.s, 12);
+    const successful = isSuccess(outcome);
+    const threatened = revised && successful && late !== undefined && !isSuccess(bonusUsed ? v.bl : v.l);
+    if (successful && !threatened) return;
+    const beforeStar = mod + (revised && bonusUsed && bonus ? bonus.value : 0);
+    const withStar = sb ? outcomeOf(natural, beforeStar + sb.value) : undefined;
+    const improves = threatened && sb ? isSuccess(outcomeOf(natural, beforeStar + sb.value + (late ?? 0))) : withStar !== undefined && isSuccess(withStar);
+    if (sb && withStar !== undefined && improves && starReady(ctx.s, spec.player, sb.id)) {
+      const purpose = threatened ? 'to protect the test against Diving Tackle' : 'to succeed';
+      if (askStar(ctx, spec.player, `${spec.label}: rolled ${natural}. Apply +${sb.value} (${sb.what}) ${purpose}?`, `Use it: +${sb.value}`, true, 'Keep it for later')) {
+        spendStar(ctx, spec.player, `+${sb.value} to ${spec.label} — ${natural} counts as ${shownD6(ctx.s, natural + beforeStar + sb.value)}.`);
         starModifier = sb.value;
-        outcome = v.g;
+        outcome = withStar;
       }
     } else if (s2 && v.j !== undefined && isSuccess(v.j) && starReady(ctx.s, spec.player, 'jordell')) {
       if (askStar(ctx, spec.player, `${spec.label}: rolled ${natural}. Pass it on a 2+ regardless of modifiers?`, 'Use it: the test passes', true, 'Keep it for later')) {
@@ -359,7 +434,10 @@ export function rollTest(ctx: Ctx, spec: TestSpec): TestResult {
     if (late === undefined) return undefined;
     if (ffbParity(ctx.s, 4)) {
       if (starIgnoresModifiers) return outcome;
-      if (starModifier !== undefined) return outcomeOf(natural, mod + starModifier + late);
+      if (starModifier !== undefined) {
+        const usedBonus = ffbParity(ctx.s, 12) && bonusUsed && bonus ? bonus.value : 0;
+        return outcomeOf(natural, mod + usedBonus + starModifier + late);
+      }
     }
     return bonusUsed ? v.bl : v.l;
   };
@@ -421,23 +499,10 @@ export function rollTest(ctx: Ctx, spec: TestSpec): TestResult {
       const act = ctx.s.turn.activation;
       if (act) act.proUsed = true;
       const pro = ctx.roll({ dice: [6], interpret: ([n]) => (n >= 3 ? 'S' : 'F'), cacheKey: 'pro3', by: spec.player.team, judge: (v) => (v === 'S' ? 1 : -1) });
-      ctx.emit('roll', `Pro: rolled ${pro.faces[0]}; needs 3+ — ${pro.value === 'S' ? 'the dice is re-rolled' : 'no re-roll'}.`, { page: 133, title: 'Pro' });
-      if (pro.value !== 'S') break;
+      ctx.emit('roll', `Pro: rolled ${pro.faces[0]}; needs 3+ — ${pro.value === 'S' ? 'the dice is re-rolled' : ffbParity(ctx.s, 16) ? 'Pro check failed' : 'no re-roll'}.`, { page: 133, title: 'Pro' });
+      if (pro.value !== 'S' && !rerollFailedProCheck(ctx, spec.player)) break;
     } else if (choice === 'team' || choice === 'leader' || choice === 'mascot') {
-      const t = ctx.s.teams[spec.player.team];
-      if (choice === 'team') useTeamReroll(ctx, spec.player.team);
-      else if (choice === 'mascot') {
-        /* the Team Mascot's re-roll: already checked (4+) and spent; the Team Captain may make it free */
-        if (faq2026(ctx.s)) mascotCaptainFree(ctx, spec.player.team);
-      } else {
-        t.leaderReroll = false;
-        ctx.emit('reroll', `Leader Re-roll used (${t.rerolls} Team Re-roll${t.rerolls === 1 ? '' : 's'} left).`, R.rerolls);
-      }
-      if (lonerX) {
-        const lr = ctx.roll({ dice: [6], interpret: ([n]) => (n >= lonerX ? 'S' : 'F'), cacheKey: `loner${lonerX}`, by: spec.player.team, judge: (v) => (v === 'S' ? 1 : -1) });
-        ctx.emit('roll', `Loner (${lonerX}+): rolled ${lr.faces[0]} — ${lr.value === 'S' ? 'the re-roll can be used' : 'the Team Re-roll is lost'}.`, { page: 131, title: 'Loner' });
-        if (lr.value !== 'S') break;
-      }
+      if (!grantTestTeamReroll(ctx, spec.player, choice)) break;
     }
     r = doRoll();
     natural = r.faces[0];
@@ -467,7 +532,8 @@ function recordStep(ctx: Ctx, spec: TestSpec, outcomeOf: (n: number, m: number) 
   // turns a failure into a success — as the decision policy does in the match — so the step's odds include it.
   const sb = starTestBonus(ctx.s, spec.player, spec.kind);
   const s2 = starPassOn2(ctx.s, spec.player, spec.kind, spec.subkind);
-  const okFace = (f: number) => isSuccess(outcomeOf(f, mod)) || (!!sb && isSuccess(outcomeOf(f, mod + sb.value))) || (s2 && f >= 2);
+  const passesWithStar = (f: number, modifier: number) => (!!sb && isSuccess(outcomeOf(f, modifier + sb.value))) || (s2 && f >= 2);
+  const okFace = (f: number) => isSuccess(outcomeOf(f, mod)) || passesWithStar(f, mod);
   // Face probabilities of this roll: standard, or the optional difficulty house rule judging success / failure —
   // exactly as the match rolls it.
   const w = testWeights(ctx.s, spec.player.team, okFace);
@@ -478,7 +544,7 @@ function recordStep(ctx: Ctx, spec: TestSpec, outcomeOf: (n: number, m: number) 
     if (okFace(f) || passesWithBonus(f, mod)) pSingle += pf(f);
     if (spec.lateMalus !== undefined) {
       const lateMod = mod + spec.lateMalus;
-      if (isSuccess(outcomeOf(f, lateMod)) || passesWithBonus(f, lateMod)) pAfterLate += pf(f);
+      if (isSuccess(outcomeOf(f, lateMod)) || passesWithBonus(f, lateMod) || (ffbParity(ctx.s, 12) && passesWithStar(f, lateMod))) pAfterLate += pf(f);
     }
   }
   if (spec.autoFail) pSingle = 0;
@@ -490,13 +556,20 @@ function recordStep(ctx: Ctx, spec: TestSpec, outcomeOf: (n: number, m: number) 
   }
   const tr = teamRerollsAvailable(ctx, spec.player);
   const lonerX = lonerValue(spec.player);
-  if (spec.teamReroll && (tr.team || tr.leader)) {
-    rerolls.push(lonerX ? `Team Re-roll (Loner ${lonerX}+)` : 'Team Re-roll');
-    q = Math.max(q, lonerX ? d6AtLeastW(lonerX, testWeights(ctx.s, spec.player.team, (f) => f >= lonerX)) : 1);
+  const mascot = mascotAvailable(ctx, spec.player.team);
+  const lonerPass = lonerX ? d6AtLeastW(lonerX, testWeights(ctx.s, spec.player.team, (f) => f >= lonerX)) : 1;
+  const mascotPass = mascot ? d6AtLeastW(4, testWeights(ctx.s, spec.player.team, (f) => f >= 4)) : 0;
+  const teamGrant = (tr.team || tr.leader ? 1 : mascotPass) * lonerPass;
+  if (spec.teamReroll) {
+    if (tr.team || tr.leader) rerolls.push(lonerX ? `Team Re-roll (Loner ${lonerX}+)` : 'Team Re-roll');
+    if (mascot) rerolls.push(lonerX ? `Team Mascot (4+, then Loner ${lonerX}+)` : 'Team Mascot (4+)');
+    q = Math.max(q, teamGrant);
   }
   if (spec.proAllowed && proAvailable(ctx, spec.player)) {
     rerolls.push('Pro (3+)');
-    q = Math.max(q, d6AtLeastW(3, testWeights(ctx.s, spec.player.team, (f) => f >= 3)));
+    const proPass = d6AtLeastW(3, testWeights(ctx.s, spec.player.team, (f) => f >= 3));
+    const retry = ffbParity(ctx.s, 16) ? (1 - proPass) * teamGrant * proPass : 0;
+    q = Math.max(q, proPass + retry);
   }
   if (veteranRerollFor(spec)) {
     rerolls.push('Veteran (once per game)');

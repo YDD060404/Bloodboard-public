@@ -1,10 +1,10 @@
-import { checkPlayerArt, GAME_ART_FILES } from './check-player-art.mjs';
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkPlayerArt, GAME_ART_FILES } from './check-player-art.mjs';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const web = join(root, 'dist/web');
 rmSync(join(root, 'dist'), { recursive: true, force: true });

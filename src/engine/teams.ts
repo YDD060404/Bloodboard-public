@@ -1,3 +1,4 @@
+import type { SevensLeagueRecord } from './sevensLeague';
 /**
  * Saved teams for match play.
  *
@@ -93,6 +94,12 @@ export interface TeamPlayerDef {
   skills: SkillRef[];
   /** League teams: the player is not available for the next match (injury, etc.). */
   unavailable?: boolean;
+  /** Standard league, p.67: +1 per old Niggling Injury on future Casualty rolls. */
+  nigglingInjuries?: number;
+  /** Distinct Hatred keywords earned through Getting Even (p.68), tracked separately for the off-season. */
+  gettingEven?: string[];
+  /** Older match files retained the Lasting Injury but sometimes omitted its characteristic D6. */
+  unresolvedLastingInjuries?: number;
   /**
    * Custom (non-roster) league players: skill categories for advancements
    * (p.97). Roster players always use their Team Roster's categories.
@@ -111,6 +118,11 @@ export interface TeamPlayerDef {
   pendingAdvance?: { kind: 'randomPrimary'; cat: SkillCat; rolls: number[][]; choices: string[] } | { kind: 'characteristic'; d8: number };
   /** Blood Bowl Sevens: this Lineman is the team's Veteran (Spike! 22 p.13) — MA already reduced by 1. */
   veteran?: boolean;
+  /** Permanent salary increases paid to retain a recruited Sevens player. */
+  sevensRaise?: number;
+  /** Seasons in which this player took part in at least one fixture. */
+  sevensSeasons?: number;
+  sevensPlayedSeason?: number;
   /** Team Captain (p.155): the nominated Captain — gains Pro at no cost (added when the match starts). */
   captain?: boolean;
   /** Mercenary Player (p.147, an Inducement): +30,000 gp, Loner (4+) added when the match starts. */
@@ -192,6 +204,7 @@ export interface TeamDef {
   updatedAt: string;
   /** League teams: matches whose Star Player Points were added (see `matchKey`), so they are never added twice. */
   sppMatches?: string[];
+  sevensLeague?: SevensLeagueRecord;
 }
 
 export interface TeamIssue {
@@ -205,7 +218,7 @@ export function newTeamDef(kind: MatchKind, rosterId: string | undefined, name: 
     format: 'bloodboard-team',
     version: 1,
     id,
-    kind: variant === 'sevens' ? 'tournament' : kind,
+    kind,
     ...(variant === 'sevens' ? { variant: 'sevens' as const } : {}),
     name,
     rosterId,
@@ -630,9 +643,13 @@ export function validateTeamDef(t: TeamDef): TeamIssue[] {
   if (typeof t.name !== 'string') return out;
   const available = t.players.filter((p) => !p.unavailable);
   if (!t.name.trim()) out.push({ level: 'error', text: 'The team needs a name.' });
-  if (available.length < 1) out.push({ level: 'error', text: 'The team has no available players.' });
+  const canTakeJourneymen = t.kind === 'league' && (t.variant === 'sevens' ? !!t.sevensLeague :
+    !!t.sppMatches?.length && !!t.rosterId && ROSTER_BY_ID[t.rosterId]?.positions.some(p => p.qty === '0-16'));
+  if (available.length < 1 && !canTakeJourneymen) out.push({ level: 'error', text: 'The team has no available players.' });
   const nums = new Set<number>();
   for (const p of t.players) {
+    if (t.kind === 'league' && t.variant !== 'sevens' && !p.unavailable && p.unresolvedLastingInjuries)
+      out.push({ level: 'error', text: `#${p.number} ${p.name}: resolve the outstanding Lasting Injury D6 in the team editor before starting a match.` });
     if (nums.has(p.number)) out.push({ level: 'error', text: `Two players wear #${p.number}.` });
     nums.add(p.number);
     for (const sk of p.skills) {
@@ -713,22 +730,25 @@ function skillPointIssues(t: TeamDef, out: TeamIssue[]): void {
 function validateSevensDraft(t: TeamDef, out: TeamIssue[]): TeamIssue[] {
   const S = SEVENS_DRAFT;
   const pg = (n: number | string) => `Sevens p.${n}`;
-  if (t.kind !== 'tournament') out.push({ level: 'error', text: 'Sevens teams play Exhibition matches: Sevens League play (random-skill advancement, Spike! 22 pp.14-17) is not implemented.' });
+  const league = t.kind === 'league';
+  const evolved = league && (!!t.preMatch || !!t.sevensLeague?.matches.length || !!t.sevensLeague?.pending);
+  const roster = t.players.filter((p) => !p.temporary);
   const r = t.rosterId ? ROSTER_BY_ID[t.rosterId] : undefined;
   if (!r) {
     out.push({ level: 'error', text: 'Choose an official Team Roster.' });
     return out;
   }
-  if (t.players.length < S.minPlayers) out.push({ level: 'error', text: `${t.players.length} players: a Sevens team needs at least ${S.minPlayers} (${pg(8)}).` });
-  if (t.players.length > S.maxPlayers) out.push({ level: 'error', text: `${t.players.length} players: a Sevens team may never have more than ${S.maxPlayers} (${pg(8)}).` });
+  if (!evolved && roster.length < S.minPlayers) out.push({ level: 'error', text: `${t.players.length} players: a Sevens team needs at least ${S.minPlayers} (${pg(8)}).` });
+  if (roster.length > S.maxPlayers) out.push({ level: 'error', text: `${t.players.length} players: a Sevens team may never have more than ${S.maxPlayers} (${pg(8)}).` });
   for (const pos of r.positions) {
     const max = Number(pos.qty.split('-')[1]);
-    const n = t.players.filter((p) => p.positionId === pos.id).length;
+    const n = roster.filter((p) => p.positionId === pos.id).length;
     if (n > max) out.push({ level: 'error', text: `${n} × ${pos.name}: the roster allows ${pos.qty} (still applies in Sevens, ${pg(8)}).` });
   }
-  const nonLine = t.players.filter((p) => !p.keywords.includes('Lineman')).length;
+  const nonLine = roster.filter((p) => !p.keywords.includes('Lineman')).length;
   if (nonLine > S.maxNonLineman) out.push({ level: 'error', text: `${nonLine} players without the Lineman keyword: a Sevens team can include no more than ${S.maxNonLineman} (${pg(8)}).` });
   for (const p of t.players) {
+    if (league && p.journeyman && p.temporary && t.preMatch) continue;
     if (p.star) continue; // Star Players: an Inducement (refused in Sevens, see inducementIssues)
     const pos = r.positions.find((x) => x.id === p.positionId);
     if (!pos) {
@@ -736,12 +756,12 @@ function validateSevensDraft(t: TeamDef, out: TeamIssue[]): TeamIssue[] {
       else out.push({ level: 'error', text: `#${p.number} is not a ${r.name} roster player.` });
       continue;
     }
-    const same = expectedProfile(t, pos, p) === p.ma && pos.st === p.st && pos.ag === p.ag && pos.pa === p.pa && pos.av === p.av && JSON.stringify(pos.skills) === JSON.stringify(p.skills);
+    const same = expectedProfile(t, pos, p) === p.ma && pos.st === p.st && pos.ag === p.ag && pos.pa === p.pa && pos.av === p.av && JSON.stringify([...pos.skills, ...(league ? (p.advancements ?? []).filter((a) => a.skill).map((a) => ({ id: a.skill })) : [])]) === JSON.stringify(league ? p.skills.filter((k) => k.id !== 'hatred' || pos.skills.some((base) => base.id === 'hatred' && base.keyword === k.keyword)) : p.skills);
     if (!same) out.push({ level: 'error', text: `#${p.number} ${p.name}: Sevens teams use the roster profile unchanged${p.veteran ? ' (the Veteran with MA −1)' : ''}.` });
-    if (p.unavailable) out.push({ level: 'error', text: `#${p.number} is marked unavailable (league option).` });
+    if (p.unavailable && !league) out.push({ level: 'error', text: `#${p.number} is marked unavailable (league option).` });
   }
   const vets = t.players.filter((p) => p.veteran);
-  if (vets.length !== 1) out.push({ level: 'error', text: `Choose exactly one Lineman as the team's Veteran (${vets.length} chosen, ${pg(13)}).` });
+  if (vets.length > 1 || (!evolved && vets.length !== 1)) out.push({ level: 'error', text: `Choose exactly one Lineman as the team's Veteran (${vets.length} chosen, ${pg(13)}).` });
   for (const v of vets) if (!v.keywords.includes('Lineman')) out.push({ level: 'error', text: `#${v.number} ${v.name} cannot be the Veteran: it must be a Lineman (${pg(13)}).` });
   if (t.rerolls < 0 || t.rerolls > S.maxRerolls) out.push({ level: 'error', text: `Team Re-rolls: 0-${S.maxRerolls} (p.90; ${S.rerollCost / 1000}k each in Sevens, ${pg(9)}).` });
   if (t.apothecary && !r.apothecary) out.push({ level: 'error', text: `${r.name} teams cannot hire an Apothecary.` });
@@ -752,7 +772,7 @@ function validateSevensDraft(t: TeamDef, out: TeamIssue[]): TeamIssue[] {
   const cost = teamCost(t);
   const sb = teamBudget(t);
   if (t.budgetCustom) out.push({ level: 'warning', text: `Custom rules: a ${sb.toLocaleString('en-GB')} gp Sevens Team Draft Budget (standard Sevens: ${S.budget.toLocaleString('en-GB')} gp, ${pg(8)}).` });
-  if (cost.total > sb) out.push({ level: 'error', text: `Team costs ${cost.total.toLocaleString('en-GB')} gp: over the ${sb.toLocaleString('en-GB')} gp Sevens Team Draft Budget (${t.budgetCustom ? 'custom rules' : pg(8)}).` });
+  if (!evolved && cost.total > sb) out.push({ level: 'error', text: `Team costs ${cost.total.toLocaleString('en-GB')} gp: over the ${sb.toLocaleString('en-GB')} gp Sevens Team Draft Budget (${t.budgetCustom ? 'custom rules' : pg(8)}).` });
   skillPointIssues(t, out);
   return out;
 }
@@ -773,6 +793,36 @@ export function teamShapeErrors(t: unknown, level: 'read' | 'all' = 'all'): stri
   const isInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v);
   const all = level === 'all';
   if (all && (!isInt(o.rerolls) || (o.rerolls as number) < 0)) errors.push('rerolls must be a whole number, 0 or more.');
+  if (o.sevensLeague !== undefined) {
+    const nonnegative = (v: unknown): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+    const ids = (v: unknown): boolean => Array.isArray(v) && v.every((id) => typeof id === 'string' && id.length > 0);
+    const diceRoll = (v: unknown, sides: number): boolean => typeof v === 'number' && isInt(v) && v >= 1 && v <= sides;
+    const r = o.sevensLeague as TeamDef['sevensLeague'];
+    if (o.kind !== 'league' || o.variant !== 'sevens' || !r || !ids(r.matches) ||
+        !nonnegative(r.wins) || !nonnegative(r.season) || r.season < 1) errors.push('sevensLeague must belong to a Sevens League team and contain valid matches, season and win totals.');
+    else {
+      const p = r.pending;
+      if (p !== undefined && (!p || typeof p !== 'object' || typeof p.key !== 'string' ||
+          !ids(p.eligible) || !nonnegative(p.winnings) || !p.score || !nonnegative(p.score.A) || !nonnegative(p.score.B) ||
+          !['win', 'loss', 'draw'].includes(p.outcome) || (p.fanRoll !== undefined && !diceRoll(p.fanRoll, 6)) ||
+          !Array.isArray(p.journeymen) || p.journeymen.some((q) => !q || typeof q.id !== 'string' || typeof q.name !== 'string' || !Array.isArray(q.skills) || !Array.isArray(q.keywords)) ||
+          (p.specialHires !== undefined && (!Array.isArray(p.specialHires) || p.specialHires.some((q) => !q?.player || typeof q.player.id !== 'string' ||
+            typeof q.player.position !== 'string' || !nonnegative(q.price)))) ||
+          (p.offers !== undefined && (!Array.isArray(p.offers) || p.offers.some((offer) => !offer || typeof offer.player !== 'string' || !diceRoll(offer.roll, 6) || !nonnegative(offer.price)))) ||
+          (p.secondary !== undefined && (!p.secondary || !p.eligible.includes(p.secondary.player) ||
+            (p.secondary.choices !== undefined && !ids(p.secondary.choices)))) ||
+          (p.advancement !== undefined && (!p.advancement || typeof p.advancement.skill !== 'string' ||
+            typeof p.advancement.player !== 'string' || !nonnegative(p.advancement.value))))) errors.push('sevensLeague.pending is not a valid post-game record.');
+      const d = r.redraft;
+      if (d !== undefined && (!d || !nonnegative(d.budget) || d.budget > 750_000 || !ids(d.retainable) ||
+          !Array.isArray(d.callUps) || d.callUps.some((x) => !x || typeof x.player !== 'string' || !diceRoll(x.roll, 6)) ||
+          !Array.isArray(d.hatredRolls) || d.hatredRolls.some((x) => !x || typeof x.player !== 'string' || typeof x.keyword !== 'string' || !diceRoll(x.roll, 6)))) {
+        errors.push('sevensLeague.redraft is not a valid re-draft record.');
+      }
+      if (r.lastFixture?.expensiveMistake && (!diceRoll(r.lastFixture.expensiveMistake.roll, 6) ||
+          !nonnegative(r.lastFixture.expensiveMistake.loss))) errors.push('sevensLeague.lastFixture has an invalid Expensive Mistakes result.');
+    }
+  }
   if (!Array.isArray(o.players)) return [...errors, 'players must be a list.'];
   o.players.forEach((p: unknown, i: number) => {
     const q = p as Record<string, unknown>;
@@ -782,6 +832,19 @@ export function teamShapeErrors(t: unknown, level: 'read' | 'all' = 'all'): stri
       for (const k of ['id', 'name', 'position']) if (typeof q[k] !== 'string') errors.push(`${at}.${k} must be text.`);
       for (const k of ['number', 'ma', 'st', 'ag', 'av']) if (!isInt(q[k])) errors.push(`${at}.${k} must be a whole number.`);
       if (q.pa !== null && !isInt(q.pa)) errors.push(`${at}.pa must be a whole number or null.`);
+    }
+    for (const k of ['nigglingInjuries', 'unresolvedLastingInjuries']) {
+      const value = q[k];
+      if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0))
+        errors.push(`${at}.${k} must be a whole number, 0 or more.`);
+    }
+    if (q.gettingEven !== undefined) {
+      const keywords = q.gettingEven;
+      const skills = Array.isArray(q.skills) ? q.skills as SkillRef[] : [];
+      if (!Array.isArray(keywords) || new Set(keywords).size !== keywords.length ||
+          !keywords.every(k => typeof k === 'string' && k.trim() && skills.some(s => s?.id === 'hatred' && s.keyword === k && !s.until))) {
+        errors.push(`${at}.gettingEven must list distinct Hatred keywords held by this player.`);
+      }
     }
     if (!Array.isArray(q.skills) || !q.skills.every((s) => !!s && typeof s === 'object' && typeof (s as Record<string, unknown>).id === 'string')) errors.push(`${at}.skills must be a list of skills ({"id": …}).`);
     if (!Array.isArray(q.keywords) || !q.keywords.every((k) => typeof k === 'string')) errors.push(`${at}.keywords must be a list of text.`);

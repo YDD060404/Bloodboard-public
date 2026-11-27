@@ -109,18 +109,19 @@ export function replaySeek(app: App, i: number): void {
   const idx = Math.max(0, Math.min(ui.count, Math.round(i)));
   const from = ui.index;
   const before = from !== idx ? E.cloneState(app.game) : null;
+  const next = E.cloneState(ui.session.stateAt(idx));
   ui.index = idx;
   app.st.playback = null;
-  app.replaceGame(E.cloneState(ui.session.stateAt(idx)), {});
   // V7-08: stepping forward by exactly one recorded action animates what the engine did (movement, ball flight, falls, exits), taken from the
   // recorded events' board snapshots — nothing is recomputed, so the animation cannot show anything that did not happen. Seeks and jumps stay instant.
   if (before && idx === from + 1 && app.st.animate) {
     // The recorded file carries no board snapshots; the engine re-executes the entry (it is verified dice-for-dice) and those events carry them.
     const events = ui.session.eventsFor(from);
-    const entry = app.game.log[app.game.log.length - 1];
+    const entry = next.log[next.log.length - 1];
     if (events?.some((e) => e.snap)) app.st.playback = { events, shown: events.length, before, logId: entry?.id ?? null, seq: ++replayAnimSeq, by: 'computer', animFrom: 0 };
   }
   if (idx >= ui.count) stopReplayTimer(ui);
+  app.replaceGame(next, {});
 }
 let replayAnimSeq = 1_000_000;
 
@@ -138,7 +139,10 @@ function replayPlay(app: App, on: boolean) {
   if (on) {
     if (ui.index >= ui.count) replaySeek(app, 0);
     ui.playing = true;
-    ui.timer = window.setInterval(() => replayStep(app, 1), Math.max(60, BASE_MS / ui.speed));
+    ui.timer = window.setInterval(() => {
+      if (app.st.replay !== ui || app.st.screen !== 'board') return stopReplayTimer(ui);
+      replayStep(app, 1);
+    }, Math.max(60, BASE_MS / ui.speed));
   }
   app.emit();
 }

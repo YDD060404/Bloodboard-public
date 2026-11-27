@@ -14,10 +14,9 @@ import { molesUnder } from './prayers';
  * before confirming always come from planAction.
  */
 import { usePitch } from './variant';
-import { neighbours } from './board';
+import { add, DIRS8, inBounds, neighbours } from './board';
 import { d6SuccessProb } from './dice';
 import { jumpMods, jumpedSquare, maxRushes } from './move';
-import { inBounds } from './board';
 import { canUse, getPlayer, hasSkill, heldInPlace, markersOf, playerAt } from './state';
 import type { Coord, GameState, PathStep, Player } from './types';
 
@@ -116,6 +115,11 @@ export function dodgeChance(s: GameState, p: Player, from: Coord, to: Coord): nu
 }
 
 function dodgeChanceWith(p: Player, markersFrom: Player[], markersToAll: Player[]): number {
+  const one = dodgeRollChance(p, markersFrom, markersToAll);
+  return canRerollDodge(p, markersFrom) ? one + (1 - one) * one : one;
+}
+
+function dodgeRollChance(p: Player, markersFrom: Player[], markersToAll: Player[]): number {
   if (!markersFrom.length) return 1;
   let mod = 0;
   const markersTo = markersToAll.filter((q) => !hasSkill(q, 'titchy'));
@@ -123,24 +127,34 @@ function dodgeChanceWith(p: Player, markersFrom: Player[], markersToAll: Player[
   if (markersFrom.some((q) => canUse(q, 'prehensileTail'))) mod -= 1;
   if (canUse(p, 'twoHeads')) mod += 1;
   if (hasSkill(p, 'titchy')) mod += 1;
-  const one = d6SuccessProb(p.ag, mod);
-  const tackle = markersFrom.some((q) => canUse(q, 'tackle'));
-  const reroll = canUse(p, 'dodge') && !p.usage.dodgeReroll && !tackle;
-  return reroll ? one + (1 - one) * one : one;
+  return d6SuccessProb(p.ag, mod);
 }
 
-export function rushChance(s: GameState, p: Player): number {
+function canRerollDodge(p: Player, markersFrom: Player[]): boolean {
+  return canUse(p, 'dodge') && !p.usage.dodgeReroll && !markersFrom.some((q) => canUse(q, 'tackle'));
+}
+
+function rushRollChance(s: GameState, p: Player): number {
   let mod = 0;
   if (s.weather === 'blizzard') mod -= 1;
   if (hasSkill(p, 'drunkard')) mod -= 1;
   if (molesUnder(s, p)) mod -= 1;
-  const one = d6SuccessProb(2, mod);
-  return canUse(p, 'sureFeet') && !p.usage.sureFeet ? one + (1 - one) * one : one;
+  return d6SuccessProb(2, mod);
+}
+
+function rushSurvival(s: GameState, p: Player): (n: number) => number {
+  const one = rushRollChance(s, p);
+  const reroll = canUse(p, 'sureFeet') && !p.usage.sureFeet;
+  return (n) => one ** n * (reroll ? 1 + n * (1 - one) : 1);
+}
+
+export function rushChance(s: GameState, p: Player): number {
+  return rushSurvival(s, p)(1);
 }
 
 export interface Route {
   path: PathStep[];
-  /** Chance of making every Dodge and Rush on the route (skill re-rolls only). */
+  /** Chance of making the remaining Dodges and Rushes given success on pathSoFar. Counts Dodge and Sure Feet. */
   pSafe: number;
   dodges: number;
   rushes: number;
@@ -148,12 +162,30 @@ export interface Route {
   detour: boolean;
 }
 
-type Node = { c: Coord; steps: number; dir: number; cost: number; turns: number; dodges: number; prev: Node | null };
+type DodgeMass = { success: number; unspent: number };
+type Node = { c: Coord; steps: number; dir: number; dodge: DodgeMass; safe: number; turns: number; dodges: number; prev: Node | null };
+
+function addDodge(mass: DodgeMass, one: number, canReroll: boolean): DodgeMass {
+  return {
+    success: one * (mass.success + (canReroll ? mass.unspent * (1 - one) : 0)),
+    unspent: one * mass.unspent,
+  };
+}
+
+const ROUTE_EPS = 1e-12;
+const greater = (a: number, b: number): boolean => a > b * (1 + ROUTE_EPS);
+
+/** With the same square, movement spent and entry direction, either prefix can take the same suffix. */
+function dominates(a: Node, b: Node): boolean {
+  return !greater(b.dodge.success, a.dodge.success) && !greater(b.dodge.unspent, a.dodge.unspent) &&
+    (greater(a.dodge.success, b.dodge.success) || a.turns <= b.turns);
+}
 
 /**
  * Lowest-risk legal route of plain steps from the end of `pathSoFar` to `to`.
- * Loose balls are never crossed (a pick-up attempt would end the move) unless
- * `to` is the ball's square. Returns null if `to` cannot be reached.
+ * Loose balls are never crossed unless `to` is the ball's square. Uses static
+ * marking and models Dodge and Rush rolls, assuming activation and stand-up
+ * succeeded. Consult planAction for reactions and the full sequence.
  */
 export function safestRoute(s: GameState, playerId: string, to: Coord, pathSoFar: PathStep[] = [], opts: RouteOptions = {}): Route | null {
   usePitch(s);
@@ -180,12 +212,32 @@ export function safestRoute(s: GameState, playerId: string, to: Coord, pathSoFar
     }
     return m;
   };
-  const pRush = rushChance(s, p);
-  const EPS = 1e-12;
-  // best[key(x,y,steps,dir)] = node
-  const best = new Map<number, Node>();
-  const better = (a: Node, c: Node) => (a.cost < c.cost - EPS ? true : a.cost > c.cost + EPS ? false : a.steps !== c.steps ? a.steps < c.steps : a.turns < c.turns);
-  const start: Node = { c: b.from, steps: 0, dir: -1, cost: 0, turns: 0, dodges: 0, prev: null };
+  const survival = rushSurvival(s, p);
+  const rushesBefore = pathSoFar.length ? movementBudget(s, playerId)!.rushesLeft - b.rushesLeft : 0;
+  const prefixRushSurvival = survival(rushesBefore);
+  const rushByStep = Array.from({ length: Math.max(0, total) + 1 }, (_, steps) =>
+    survival(rushesBefore + Math.max(0, steps - b.maLeft)) / prefixRushSurvival);
+  const act = s.turn.activation;
+  const noDodge = act?.playerId === p.id && act.starFlags?.includes('incorporeal');
+  const stepDodge = (from: Player[], to: Coord, mass: DodgeMass): DodgeMass => {
+    if (!from.length || noDodge) return mass;
+    return addDodge(mass, dodgeRollChance(p, from, marks(to)), canRerollDodge(p, from));
+  };
+  let prefix: DodgeMass = { success: 1, unspent: canRerollDodge(p, []) ? 1 : 0 };
+  let prefixFrom = p.pos!;
+  for (const step of pathSoFar) {
+    if (step.kind === 'step') prefix = stepDodge(marks(prefixFrom), step.to, prefix);
+    prefixFrom = step.to;
+  }
+  // Keep the nondominated prefixes for each square, step count and heading.
+  const best = new Map<number, Node[]>();
+  const better = (a: Node, c: Node) => {
+    if (greater(a.safe, c.safe)) return true;
+    if (greater(c.safe, a.safe)) return false;
+    return a.steps !== c.steps ? a.steps < c.steps : a.turns < c.turns;
+  };
+  const labelKey = (c: Coord, steps: number, dir: number) => (key(c) * 32 + steps) * 8 + dir;
+  const start: Node = { c: b.from, steps: 0, dir: -1, dodge: { success: 1, unspent: prefix.unspent / prefix.success }, safe: 1, turns: 0, dodges: 0, prev: null };
   // binary heap ordered by `better`
   const heap: Node[] = [];
   const push = (n: Node) => {
@@ -222,15 +274,17 @@ export function safestRoute(s: GameState, playerId: string, to: Coord, pathSoFar
   let goal: Node | null = null;
   while (heap.length) {
     const cur = pop();
+    if (cur.prev && !best.get(labelKey(cur.c, cur.steps, cur.dir))?.includes(cur)) continue;
     if (cur.c.x === to.x && cur.c.y === to.y && cur.steps > 0) {
       if (!goal || better(cur, goal)) goal = cur;
       continue;
     }
-    if (goal && cur.cost > goal.cost + EPS) break;
+    if (goal && greater(goal.safe, cur.safe)) break;
     if (cur.steps >= total) continue;
     const fromMarks = marks(cur.c);
-    const nb = neighbours(cur.c);
-    nb.forEach((n, dir) => {
+    DIRS8.forEach((offset, dir) => {
+      const n = add(cur.c, offset);
+      if (!inBounds(n)) return;
       const k0 = key(n);
       if (blocked.has(k0)) return;
       if (occupied.has(k0)) return;
@@ -239,15 +293,13 @@ export function safestRoute(s: GameState, playerId: string, to: Coord, pathSoFar
       if (steps + far(n) > total) return;
       const isGoal = n.x === to.x && n.y === to.y;
       if (ball && ball.x === n.x && ball.y === n.y && !isGoal) return;
-      let pStep = fromMarks.length ? dodgeChanceWith(p, fromMarks, marks(n)) : 1;
-      if (steps > b.maLeft) pStep *= pRush;
-      if (pStep <= 0) return;
-      const dodged = fromMarks.length > 0;
-      const node: Node = { c: n, steps, dir, cost: cur.cost - Math.log(pStep), turns: cur.turns + (cur.dir >= 0 && cur.dir !== dir ? 1 : 0), dodges: cur.dodges + (dodged ? 1 : 0), prev: cur };
-      const k = (k0 * 32 + steps) * 8 + dir;
-      const old = best.get(k);
-      if (old && !better(node, old)) return;
-      best.set(k, node);
+      const dodge = stepDodge(fromMarks, n, cur.dodge);
+      const dodged = fromMarks.length > 0 && !noDodge;
+      const node: Node = { c: n, steps, dir, dodge, safe: dodge.success * rushByStep[steps], turns: cur.turns + (cur.dir >= 0 && cur.dir !== dir ? 1 : 0), dodges: cur.dodges + (dodged ? 1 : 0), prev: cur };
+      const k = labelKey(n, steps, dir);
+      const labels = best.get(k) ?? [];
+      if (labels.some((old) => dominates(old, node))) return;
+      best.set(k, [...labels.filter((old) => !dominates(node, old)), node]);
       push(node);
     });
   }
@@ -256,7 +308,7 @@ export function safestRoute(s: GameState, playerId: string, to: Coord, pathSoFar
   for (let n: Node | null = goal; n && n.prev; n = n.prev) path.unshift({ to: { ...n.c }, kind: 'step' });
   const rushes = Math.max(0, goal.steps - b.maLeft);
   const shortest = reachableSquares(s, playerId, pathSoFar, opts).find((r) => r.c.x === to.x && r.c.y === to.y)?.steps ?? goal.steps;
-  return { path, pSafe: Math.exp(-goal.cost), dodges: goal.dodges, rushes, detour: goal.steps > shortest };
+  return { path, pSafe: goal.safe, dodges: goal.dodges, rushes, detour: goal.steps > shortest };
 }
 
 /**
@@ -285,7 +337,7 @@ export function jumpOptions(s: GameState, playerId: string, pathSoFar: PathStep[
   if (heldInPlace(s, p)) return [];
   const from = b.from;
   const out: JumpOption[] = [];
-  const pRush = rushChance(s, p);
+  const pRush = rushRollChance(s, p);
   for (let dx = -2; dx <= 2; dx++)
     for (let dy = -2; dy <= 2; dy++) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;

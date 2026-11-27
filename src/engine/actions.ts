@@ -3,7 +3,7 @@ import { adjacent, dist, eq, fmt } from './board';
 import { blockBlockedReason, hitAndRun, performBlock } from './block';
 import { bounce, checkTouchdown } from './ball';
 import { ActionStop, Ctx, IllegalAction } from './context';
-import { maxRushes, moveStep, payMovement, pickUpMods, standUp } from './move';
+import { maxRushes, movePath, payMovement, pickUpMods, standUp } from './move';
 import { passBlockedReason, passInfo, performHandoff, performPass } from './pass';
 import { chargeReason, endCharge, isMatchInput, resolveMatchInput } from './match';
 import { performThrowTeamMate, ttmBlockedReason } from './special';
@@ -75,18 +75,24 @@ export function actionOptions(s: GameState, p: Player): ActionAvailability[] {
     // Kick-off Event Charge! (p.48) limits which Actions the selected players may take.
     const charge = continuing ? null : chargeReason(s, p, action, special);
     const chain = bnc && !continuing && lbl !== SPECIALS.ballAndChain.name ? 'A Ball & Chain player can only declare the Ball & Chain Special Action (p.124).' : null;
-    res.push({ action, label: lbl, enabled: !base && !charge && !reason && !chain && !unsupported, reason: base ?? charge ?? chain ?? reason ?? undefined, unsupported });
+    res.push({ action, label: lbl, enabled: !base && !charge && !reason && !chain && !unsupported, reason: base ?? charge ?? chain ?? reason ?? undefined, unsupported, ...(special ? { special } : {}) });
   };
   if (continuing) {
     const a = act as NonNullable<typeof act>;
     const names: Record<ActionType, string> = { move: 'Move', blitz: 'Blitz', block: 'Block', pass: 'Pass', handoff: 'Hand-off', secure: 'Secure the Ball', foul: 'Foul', ttm: 'Throw Team-mate', special: 'Special' };
-    add(a.action, `Continue ${a.special ? SPECIALS[a.special].name : names[a.action]}`, null);
-    if (a.special) res[res.length - 1].special = a.special;
+    add(a.action, `Continue ${a.special ? SPECIALS[a.special].name : names[a.action]}`, a.action === 'special' && a.specialDone ? 'The Special Action has already been made.' : null, false, a.special);
     // Sevens Desperate Measure Razzle-Dazzle (Spike! 22 p.15): a second, different Action this activation.
     if (a.razzle && !a.razzle.second) {
       for (const x of ['block', 'move', 'blitz', 'pass', 'handoff', 'secure', 'foul'] as ActionType[]) {
         if (x === a.action) continue;
         add(x, `${names[x]} (second Action, Razzle-Dazzle)`, razzleSecondReason(s, p, a, x));
+      }
+      if (ffbParity(s, 11)) {
+        if (a.action !== 'ttm' && hasSkill(p, 'throwTeamMate')) add('ttm', 'Throw Team-mate (second Action, Razzle-Dazzle)', razzleSecondReason(s, p, a, 'ttm'));
+        for (const id of specialsOf(p)) {
+          if (a.action === 'special' && a.special === id) continue;
+          add('special', `${SPECIALS[id].name} (second Action, Razzle-Dazzle)`, razzleSecondReason(s, p, a, 'special', id), false, id);
+        }
       }
     }
     return res;
@@ -108,23 +114,24 @@ export function actionOptions(s: GameState, p: Player): ActionAvailability[] {
   for (const id of specialsOf(p)) {
     const info = SPECIALS[id];
     if (!OFFERED_SPECIALS.includes(id)) {
-      add('special', info.name, null, true);
+      add('special', info.name, null, true, id);
       res[res.length - 1].reason = `Not available yet: the ${info.name} Special Action (p.${info.page}) is disabled in this version.`;
-      res[res.length - 1].special = id;
       continue;
     }
-    let why: string | null = null;
-    if (id === 'punt' && hasSkill(p, 'noBall')) why = 'No Ball: cannot declare a Punt (p.132).';
-    else if (id === 'punt' && ffbParity(s, 4) && hasSkill(p, 'myBall')) why = 'My Ball: cannot give up possession by Punting (p.132).';
-    else if (info.once && s.turn.used[info.once]) why = `Only one ${info.name} Special Action per Turn (p.${info.page}).`;
-    else if (!standing && !info.move) why = `Only a Standing player can use ${info.name}.`;
-    else if (info.targeted && !info.move && !(p.pos && specialTargets(s, p, id).length) && startRuleReason(s, p, 'special', id) !== null) why = `No Standing opposition player is adjacent (p.${info.page}).`;
-    // Bilerot Vomitflesh has Projectile Vomit only through his special rule (once per half).
-    if (!why && !hasSkill(p, info.skill) && p.star === 'bilerot') why = startRuleReason(s, p, 'special', id);
-    add('special', info.name, why, false, id);
-    res[res.length - 1].special = id;
+    add('special', info.name, specialDeclarationReason(s, p, id), false, id);
   }
   return res;
+}
+
+function specialDeclarationReason(s: GameState, p: Player, id: SpecialId): string | null {
+  const info = SPECIALS[id];
+  if (id === 'punt' && hasSkill(p, 'noBall')) return 'No Ball: cannot declare a Punt (p.132).';
+  if (id === 'punt' && ffbParity(s, 4) && hasSkill(p, 'myBall')) return 'My Ball: cannot give up possession by Punting (p.132).';
+  if (info.once && s.turn.used[info.once]) return `Only one ${info.name} Special Action per Turn (p.${info.page}).`;
+  if (p.stance !== 'standing' && !info.move) return `Only a Standing player can use ${info.name}.`;
+  if (info.targeted && !info.move && !(p.pos && specialTargets(s, p, id).length) && startRuleReason(s, p, 'special', id) !== null) return `No Standing opposition player is adjacent (p.${info.page}).`;
+  // Bilerot Vomitflesh has Projectile Vomit only through his special rule (once per half).
+  return !hasSkill(p, info.skill) && p.star === 'bilerot' ? startRuleReason(s, p, 'special', id) : null;
 }
 
 /** Why no Foul can be declared (null = it can; the move comes first, p.69). */
@@ -175,25 +182,29 @@ export function runInput(ctx: Ctx, input: ActionInput, opts: RunOptions): void {
   }
   if (opts.preview) return;
   const s = ctx.s;
+  // Resolve the set-down before scoring clears the activation.
+  if (ffbParity(s, 11) && ctx.touchdown && s.turn.activation &&
+    s.players.some((p) => p.carriedBy === s.turn.activation?.playerId)) endActivation(ctx);
   if (s.match?.pendingPhase?.type === 'charge' && s.phase === 'play') {
-    // Charge! (p.48): a selected player going down ends the Charge (no Turn ends).
-    if (ctx.turnover) {
-      endCharge(ctx, 'a selected player went down');
-      return;
-    }
+    const actionTurnover = ctx.turnover;
     const act0 = s.turn.activation;
-    if (act0 && !act0.awaitingDeclaration && (input.kind === 'playerAction' || input.kind === 'activateSquig')) {
+    if (!actionTurnover && act0 && !act0.awaitingDeclaration && (input.kind === 'playerAction' || input.kind === 'activateSquig')) {
       const p = findPlayer(s, act0.playerId);
       const done = act0.over || !p || p.location !== 'pitch' || p.stance !== 'standing' || (act0.action === 'move' && p && act0.maUsed >= p.ma && act0.rushesUsed >= maxRushes(p)) || (!!p && bloodlustSettled(s, p, act0));
       if (done) endActivation(ctx);
     }
     const ph = s.match.pendingPhase;
-    if (ph.type === 'charge' && !s.turn.activation && ph.activated.length >= ph.max) endCharge(ctx, `all ${ph.max} selected players have been activated`);
+    // Bloodlust can cause a Turnover as the activation ends, even when the Vampire stays Standing (p.125).
+    // FFB bb2025 ends the Charge before the ball lands. Older journals tested Turnover before ending the activation.
+    const current = ffbParity(s, 15);
+    const turnover = current ? ctx.turnover : actionTurnover;
+    if (turnover) endCharge(ctx, current ? turnover.reason : 'a selected player went down');
+    else if (ph.type === 'charge' && !s.turn.activation && ph.activated.length >= ph.max) endCharge(ctx, `all ${ph.max} selected players have been activated`);
     return;
   }
   if (ctx.touchdown) {
     if (s.turn.activation) s.turn.activation = null;
-    finishDrive(ctx);
+    finishDrive(ctx, input.kind === 'wizard' ? input.team : undefined);
     return;
   }
   if (ctx.turnover) {
@@ -293,10 +304,12 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput, rollBeforeChoos
     const reason = desperateInputReason(s, p, input);
     if (reason) throw new IllegalAction(reason);
   }
-  // Razzle-Dazzle: the second Action of the activation.
+  // Razzle-Dazzle: distinct Special Actions have distinct declarations.
   const choosing = !act || !!act.awaitingDeclaration;
-  if (!choosing && act && act.action !== input.action && act.razzle && !act.razzle.second) {
-    const r2 = razzleSecondReason(s, p, act, input.action);
+  const special = input.special ?? (input.vomitTarget ? 'projectileVomit' : undefined);
+  const different = act && (act.action !== input.action || (ffbParity(s, 11) && input.action === 'special' && special !== undefined && act.special !== special));
+  if (!choosing && act && different && act.razzle && !act.razzle.second) {
+    const r2 = razzleSecondReason(s, p, act, input.action, special);
     if (r2) throw new IllegalAction(r2);
     beginRazzleSecond(ctx, p, act, input);
   }
@@ -316,7 +329,6 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput, rollBeforeChoos
       if (sr) throw new IllegalAction(sr);
       if (input.starTarget && !startRuleTargets(s, p).some((q) => q.id === input.starTarget)) throw new IllegalAction('The chosen player cannot be the target of this Star Player rule now.');
     } else if (input.starTarget) throw new IllegalAction('A Star Player rule target needs starRule.');
-    const special = input.special ?? (input.vomitTarget ? 'projectileVomit' : undefined);
     const ready = act?.awaitingDeclaration;
     const started = act && ready
       ? { act, wasDistracted: ready.wasDistracted }
@@ -327,7 +339,8 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput, rollBeforeChoos
     act.blitzTarget = input.blitzTarget;
     if (input.action === 'special' && special) act.special = special;
     const ph = s.match?.pendingPhase;
-    if (rollBeforeChoosing && ph?.type === 'charge') ph.activated.push(p.id);
+    // Charge counts activated players, including those stopped before declaring an action.
+    if (ph?.type === 'charge' && (rollBeforeChoosing || ffbParity(s, 14)) && !ph.activated.includes(p.id)) ph.activated.push(p.id);
     const rage = ready ? null : squigRage(ctx, p, () => {
       if (!p.pos || chargeReason(s, p, 'block') || (p.stance === 'prone' && !canUse(p, 'jumpUp'))) return [];
       // Jump Up can make a Prone player eligible before the Block.
@@ -427,9 +440,9 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput, rollBeforeChoos
     }
   }
 
-  input.path.forEach((step, i) => {
-    const last = i === input.path.length - 1;
-    moveStep(ctx, p, a, step, { noPickup: a.action === 'secure' && last, leaveBall: i === 0 && !!input.leaveBall && ffbParity(s, 4) });
+  movePath(ctx, p, a, input.path, {
+    noPickupOnLast: a.action === 'secure',
+    leaveBall: !!input.leaveBall && ffbParity(s, 4),
   });
 
   switch (a.action) {
@@ -534,6 +547,7 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput, rollBeforeChoos
       break;
     case 'special': {
       if (!spId) throw new IllegalAction('Choose which Special Action to perform.');
+      if (ffbParity(s, 11) && a.razzle && a.specialDone) throw new IllegalAction('The Special Action has already been made.');
       const info = SPECIALS[spId];
       const bilerot = spId === 'projectileVomit' && p.star === 'bilerot';
       if (!hasSkill(p, info.skill) && !bilerot) throw new IllegalAction(`This player cannot perform ${info.name}.`);
@@ -575,6 +589,11 @@ function resolvePlayerAction(ctx: Ctx, input: PlayerActionInput, rollBeforeChoos
         if (!input.facing) throw new IllegalAction('Choose which way the Throw-in Template faces.');
         ballAndChainStep(ctx, p, input.facing, a);
       }
+      // Razzle-Dazzle permits a second declaration during the activation. These
+      // two traits explicitly end the activation on completion (pp. 126, 129).
+      if (ffbParity(s, 11) && a.razzle && !a.razzle.second && (a.specialDone || a.ballActionDone) &&
+          spId !== 'hypnoticGaze' && spId !== 'breatheFire' && !ctx.turnover && !ctx.touchdown &&
+          p.stance === 'standing' && !p.distracted) a.over = false;
       break;
     }
     default:
@@ -671,7 +690,8 @@ export function desperateInputReason(s: GameState, p: Player, input: PlayerActio
   const continuing = !!act && act.playerId === p.id && !act.over;
   if (id === 'razzleDazzle') {
     if (continuing) return 'Razzle-Dazzle is used when the player is activated.';
-    if (input.action === 'special') return 'Razzle-Dazzle: Special Actions are not combined with a second Action in this version.';
+    if (input.action === 'special' && !ffbParity(s, 11)) return 'Razzle-Dazzle: Special Actions are not combined with a second Action in this version.';
+    if (ffbParity(s, 11) && hasSkill(p, 'ballAndChain')) return 'A Ball & Chain player can only declare the Ball & Chain Special Action (p.124).';
   }
   if (id === 'grudgeMatch') {
     if (input.action !== 'foul') return 'Grudge Match is used with a Foul Action.';
@@ -686,13 +706,24 @@ export function desperateInputReason(s: GameState, p: Player, input: PlayerActio
 }
 
 /** Why `p` cannot take `action` as the second Action of a Razzle-Dazzle activation (null: it can). */
-export function razzleSecondReason(s: GameState, p: Player, act: NonNullable<GameState['turn']['activation']>, action: ActionType): string | null {
+export function razzleSecondReason(s: GameState, p: Player, act: NonNullable<GameState['turn']['activation']>, action: ActionType, special?: SpecialId): string | null {
   if (!act.razzle) return 'No Razzle-Dazzle on this activation.';
   if (act.razzle.second) return 'The second Action has been declared.';
-  const pair = razzlePairReason(act.razzle.first, action);
+  const current = ffbParity(s, 11);
+  const pair = razzlePairReason(act.razzle.first, action, current
+    ? { first: act.special ? SPECIALS[act.special] : undefined, second: special ? SPECIALS[special] : undefined } : undefined);
   if (pair) return pair;
   if (p.stance !== 'standing') return 'The player must be Standing.';
   const used = s.turn.used;
+  if (current) {
+    const charge = chargeReason(s, p, action, special);
+    if (charge) return charge;
+    if (action === 'ttm') return used.ttm ? 'The Throw Team-mate Action has already been declared this Turn.' : ttmBlockedReason(s, p);
+    if (action === 'special' && special) {
+      if (!OFFERED_SPECIALS.includes(special) || !specialsOf(p).includes(special)) return 'This player cannot declare that Special Action.';
+      return specialDeclarationReason(s, p, special);
+    }
+  }
   if (action === 'blitz' && used.blitz) return 'The Blitz Action has already been declared this Turn.';
   if (action === 'pass') return used.pass ? 'The Pass Action has already been declared this Turn.' : passBlockedReasonState(s, p);
   if (action === 'handoff') return used.handoff ? 'The Hand-off Action has already been declared this Turn.' : handoffReason(p);
@@ -719,12 +750,28 @@ function beginRazzleSecond(ctx: Ctx, p: Player, act: NonNullable<GameState['turn
     s.turn.used.foul = true;
     s.turn.used.foulBy = [...(s.turn.used.foulBy ?? []), p.id];
   }
+  if (ffbParity(s, 11)) {
+    const special = action === 'special' ? input.special ?? (input.vomitTarget ? 'projectileVomit' : undefined) : undefined;
+    const once = special ? SPECIALS[special].once : undefined;
+    act.special = special;
+    act.specialDone = false;
+    act.ballActionDone = false;
+    act.foulDone = false;
+    if (action === 'ttm') s.turn.used.ttm = true;
+    if (once) s.turn.used[once] = true;
+    const charge = s.match?.pendingPhase;
+    if (charge?.type === 'charge') {
+      if (action === 'blitz') charge.blitz = true;
+      if (action === 'ttm') charge.ttm = true;
+      if (special === 'kickTeamMate') charge.ktm = true;
+    }
+  }
   (act.razzle as { first: ActionType; second?: ActionType }).second = action;
   act.action = action;
   // The second Action starts afresh: its own Block (a Blitz's) and ball actions.
   act.blocksDone = 0;
   const names: Record<ActionType, string> = { move: 'Move', blitz: 'Blitz', block: 'Block', pass: 'Pass', handoff: 'Hand-off', secure: 'Secure the Ball', foul: 'Foul', ttm: 'Throw Team-mate', special: 'Special' };
-  ctx.emit('declare', `${label(p)} declares a second Action (Razzle-Dazzle): ${names[action]}.`, DESPERATE_RULE, { playerId: p.id, action, razzle: true });
+  ctx.emit('declare', `${label(p)} declares a second Action (Razzle-Dazzle): ${act.special ? SPECIALS[act.special].name : names[action]}.`, DESPERATE_RULE, { playerId: p.id, action, razzle: true });
 }
 
 /**

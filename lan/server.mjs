@@ -18,7 +18,7 @@ import { PROTOCOL, Room, newCode } from './room.mjs';
 import { fileStore, storeFromEnv } from './store.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.map': 'application/json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.map': 'application/json' };
 
 export async function createServer(opts = {}) {
   const engine = opts.engine ?? (await import(pathToFileUrl(opts.enginePath ?? join(here, 'engine.mjs'))));
@@ -28,12 +28,71 @@ export async function createServer(opts = {}) {
   let recoveryRequired = false;
   const mutate = (op) => { const p = mutationChain.then(op, op); mutationChain = p.then(() => undefined, () => undefined); return p; };
   const store = opts.store ?? null;
+  const legacyEngine = opts.legacyEngine ?? null;
+  const rulesHash = engine.BUILD_FINGERPRINT.rulesHash;
+  const legacyHash = legacyEngine?.BUILD_FINGERPRINT.rulesHash;
+  const legacyUiPath = '/room/r7/';
+  const handoverMs = opts.handoverMs ?? 0;
+  const handoverGeneration = opts.handoverGeneration ?? rulesHash;
+  let handover = false, handoverTimer;
   let resumedFrom = null;
+
+  function restoreStoredRoom(lines) {
+    if (!lines.length) return new Room({ engine, code, store, seed: opts.seed });
+    const records = lines.map(line => typeof line === 'string' ? JSON.parse(line) : line);
+    const head = records[0];
+    if (head.k !== 'room') throw new Error('The journal must start with a room header.');
+    // Until the first release with a rulesHash wrote this header, this service
+    // always ran the frozen r7 engine. Retain it even for a seat-only lobby.
+    const selected = !head.rulesHash ? (legacyEngine ?? engine)
+      : head.rulesHash === rulesHash ? engine
+      : head.rulesHash === legacyHash ? legacyEngine
+      : null;
+    if (!selected) throw new Error('No installed engine matches this room journal.');
+    const loaded = Room.resume({ engine: selected, code, lines: records });
+    loaded.store = store;
+    return loaded;
+  }
+
+  const legacyRoom = () => !!legacyEngine && room.fingerprint.rulesHash === legacyHash;
+  const roomUiPath = () => legacyRoom() ? legacyUiPath : '/';
+  const completedHandover = lines => lines.some((line, i) => {
+    const record = typeof line === 'string' ? JSON.parse(line) : line;
+    return (i === 0 && record.k === 'room' && record.handoverGeneration === handoverGeneration) ||
+      (record.k === 'handover' && record.generation === handoverGeneration);
+  });
+  function armHandover() {
+    if (!handover || handoverTimer) return;
+    handoverTimer = setTimeout(() => void mutate(async () => {
+      try {
+        // Render now routes here; the previous process has drained. Discard the
+        // boot-time snapshot, including any actions durably accepted since boot.
+        const latest = await store.load();
+        room = restoreStoredRoom(latest);
+        if (!latest.length) {
+          room.open();
+          const check = await room.tx(() => undefined);
+          if (check?.ok === false) throw new Error(check.message);
+        }
+        await store.append([JSON.stringify({ k: 'handover', generation: handoverGeneration })]);
+        resumedFrom = latest.length ? `${store.label} (${latest.length} records, revision ${room.rev})` : null;
+        await promoteEmptyLegacyLobby();
+        handover = false;
+      } catch (error) {
+        console.error('Could not complete durable room handover:', error.message);
+      } finally {
+        handoverTimer = undefined;
+      }
+    }), handoverMs);
+    handoverTimer.unref?.();
+  }
+
   if (store) {
-    // hosted/cold-start path: the room lives in a durable store; a restart (or a free host waking from sleep) replays it
     const lines = await store.load();
-    if (lines.length) { room = Room.resume({ engine, code, lines }); room.store = store; resumedFrom = `${store.label} (${lines.length} records, revision ${room.rev})`; }
-    else { room = new Room({ engine, code, store, seed: opts.seed }); room.open(); const o = await room.tx(() => undefined); if (o && o.ok === false) throw new Error(o.message); }
+    room = restoreStoredRoom(lines);
+    handover = !!legacyEngine && handoverMs > 0 && !completedHandover(lines);
+    if (lines.length) resumedFrom = `${store.label} (${lines.length} records, revision ${room.rev})`;
+    else if (!handover) { room.open(); const o = await room.tx(() => undefined); if (o && o.ok === false) throw new Error(o.message); }
   } else if (opts.resume) { room = Room.resume({ engine, code, journal: opts.resume }); resumedFrom = opts.resume; }
   else {
     const journal = opts.journalDir ? join(opts.journalDir, `room-${Date.now().toString(36)}.jsonl`) : null;
@@ -68,7 +127,7 @@ export async function createServer(opts = {}) {
     const resetId = randomUUID();
     let durableBefore = null;
     try {
-      const header = JSON.stringify({ k: 'room', codeHash: fresh.codeHash, createdAt: fresh.createdAt, resetId, protocol: PROTOCOL, engine: fresh.fingerprint.version });
+      const header = JSON.stringify({ k: 'room', codeHash: fresh.codeHash, createdAt: fresh.createdAt, resetId, protocol: PROTOCOL, engine: fresh.fingerprint.version, rulesHash: fresh.fingerprint.rulesHash, ...(legacyEngine && handoverMs > 0 ? { handoverGeneration } : {}) });
       // A durable replacement preserves the complete old journal before exposing fresh seats.
       // Store adapters reject an unsupported reset instead of falling back to delete/append.
       if (activeStore) {
@@ -95,9 +154,16 @@ export async function createServer(opts = {}) {
       return { status: 503, body: { ok: false, code: 'store_unavailable', message: 'The reset could not be confirmed. Your old journal is retained. Reconnect to check the room; if necessary ask the server owner to restart recovery.' } };
     }
   }
+  function promoteEmptyLegacyLobby() {
+    if (legacyRoom() && !room.started && !room.seats.A && !room.seats.B && room.spectators.size === 0) {
+      return archiveRoom(true);
+    }
+    return null;
+  }
+  if (!handover) await promoteEmptyLegacyLobby();
   let closing = false;
   async function closeFinishedRoom() {
-    if (closing || recoveryRequired || expired || reopenAt() === null || now() < reopenAt()) return;
+    if (handover || closing || recoveryRequired || expired || reopenAt() === null || now() < reopenAt()) return;
     closing = true;
     try {
       await mutate(async () => {
@@ -134,11 +200,30 @@ export async function createServer(opts = {}) {
         lastActivity = Date.now();
       }
       if (!sameOrigin(req)) return send(res, 403, { ok: false, code: 'origin', message: 'Cross-origin requests are refused.' });
-      if (url.pathname === '/api/ping') return send(res, 200, { bloodboardLan: true, application: 'Broadboard Online', roomLifecycle: 1, protocol: PROTOCOL, version: room.fingerprint.version, rulesHash: room.fingerprint.rulesHash, started: room.started, seats: room.seatsView(), room: room.id, mode, secure: isSecure(req), expired, recoveryRequired, idleMinutes: idleMs / 60_000, over: room.started && room.state.phase === 'fullTime', reopenAt: reopenAt(), rev: room.rev, store: store ? { kind: store.kind, durable: !!store.durable } : { kind: 'file', durable: false }, bootedAt, resumedFrom: resumedFrom ? true : false });
+      // The health probe gates Render's traffic switch; only a subsequent user
+      // request starts the drain window, never the probe itself.
+      if (url.pathname !== '/api/ping') armHandover();
+      if (handover && url.pathname.startsWith('/api/') && url.pathname !== '/api/ping') {
+        return send(res, 503, { ok: false, code: 'handover', message: 'The room is reconnecting after a server update. Please retry shortly.' }, { 'Retry-After': '5' });
+      }
+      if (legacyEngine && url.pathname === '/network/' && req.method === 'GET') {
+        if (handover) return send(res, 503, 'The room is reconnecting after a server update. Refresh shortly.', { 'Retry-After': '5' });
+        res.writeHead(302, { Location: roomUiPath(), 'Cache-Control': 'no-store' });
+        return res.end();
+      }
+      if (legacyEngine && url.pathname === legacyUiPath && !legacyRoom() && !handover && req.method === 'GET') {
+        res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' });
+        return res.end();
+      }
+      if (url.pathname === '/api/ping') return send(res, 200, { bloodboardLan: true, application: 'Broadboard Online', roomLifecycle: 1, ...(legacyEngine ? { roomUiPath: roomUiPath(), handover } : {}), protocol: PROTOCOL, version: room.fingerprint.version, rulesHash: room.fingerprint.rulesHash, started: room.started, seats: room.seatsView(), room: room.id, mode, secure: isSecure(req), expired, recoveryRequired, idleMinutes: idleMs / 60_000, over: room.started && room.state.phase === 'fullTime', reopenAt: reopenAt(), rev: room.rev, store: store ? { kind: store.kind, durable: !!store.durable } : { kind: 'file', durable: false }, bootedAt, resumedFrom: resumedFrom ? true : false });
       if (recoveryRequired && url.pathname.startsWith('/api/') && url.pathname !== '/api/ping') return send(res, 503, { ok: false, code: 'recovery_required', message: 'Reset confirmation was interrupted. The journal is preserved; the owner must restart the server to recover its durable state.' });
       if (url.pathname === '/api/join' && req.method === 'POST') {
         const b = await readBody(req, 16_000);
-        const r = await mutate(() => room.tx(() => room.join({ code: b.code, seat: b.seat, name: b.name, token: b.token, client: b.client })));
+        const r = await mutate(async () => {
+          const promotion = await promoteEmptyLegacyLobby();
+          if (promotion?.status === 503) return promotion.body;
+          return room.tx(() => room.join({ code: b.code, seat: b.seat, name: b.name, token: b.token, client: b.client }));
+        });
         return send(res, r.ok ? 200 : r.code === 'store_unavailable' ? 503 : r.code === 'locked' ? 429 : r.code === 'incompatible' ? 409 : 403, r);
       }
       if (url.pathname === '/api/start' && req.method === 'POST') {
@@ -164,7 +249,11 @@ export async function createServer(opts = {}) {
       }
       if (url.pathname === '/api/leave' && req.method === 'POST') {
         const b = await readBody(req, 2_000);
-        const r = await mutate(() => room.tx(() => room.release({ token: b.token })));
+        const r = await mutate(async () => {
+          const released = await room.tx(() => room.release({ token: b.token }));
+          if (released.ok) await promoteEmptyLegacyLobby();
+          return released;
+        });
         return send(res, r.ok ? 200 : r.code === 'store_unavailable' ? 503 : r.code === 'match_in_progress' ? 409 : 401, r);
       }
       if (url.pathname === '/api/state') {
@@ -216,7 +305,7 @@ export async function createServer(opts = {}) {
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
 
   const listen = (port = opts.port ?? 0, host = opts.host ?? '127.0.0.1') => new Promise((ok, no) => { server.once('error', no); server.listen(port, host, () => ok(server.address().port)); });
-  const close = () => new Promise((ok) => { if (idleTimer) clearInterval(idleTimer); clearInterval(finishedTimer); for (const s of sockets) s.destroy(); server.close(() => ok()); });
+  const close = () => new Promise((ok) => { if (handoverTimer) clearTimeout(handoverTimer); if (idleTimer) clearInterval(idleTimer); clearInterval(finishedTimer); for (const s of sockets) s.destroy(); server.close(() => ok()); });
   return { get room() { return room; }, get reopenAt() { return reopenAt(); }, server, code, listen, close, mode, secure: !!tls, get expired() { return expired; }, expireNow: () => { expired = true; for (const sk of sockets) sk.destroy(); } };
 }
 
@@ -255,7 +344,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!store.durable && process.env.BLOODBOARD_ALLOW_EPHEMERAL !== '1') { console.error('Hosted mode refuses to run without a durable recovery store: this host loses its disk whenever it sleeps or restarts, which would silently lose active matches.\nSet UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (free Upstash Redis; see docs/RENDER_FREE.md). To accept losing matches on restart, set BLOODBOARD_ALLOW_EPHEMERAL=1.'); process.exit(2); }
   }
   const publicUrl = flag('public-url', process.env.RENDER_EXTERNAL_URL);
-  const srv = await createServer({ ratePerMinute: process.env.BLOODBOARD_RATE_PER_MINUTE ? Number(process.env.BLOODBOARD_RATE_PER_MINUTE) : undefined, joinsPerMinute: process.env.BLOODBOARD_JOINS_PER_MINUTE ? Number(process.env.BLOODBOARD_JOINS_PER_MINUTE) : undefined, mode, tls, trustProxy: hosted || has('trust-proxy'), idleMinutes: hosted ? 0 : flag('idle-minutes') ? Number(flag('idle-minutes')) : undefined, code, store, webDir: flag('web', webDefault), journalDir: hosted ? undefined : flag('journal-dir', join(here, 'rooms')), resume: hosted ? undefined : flag('resume') });
+  const legacyPath = join(here, 'engine-r7.mjs');
+  const legacyEngine = hosted && existsSync(legacyPath) ? await import(pathToFileUrl(legacyPath)) : null;
+  // Render keeps the former instance for 60 seconds after it routes traffic
+  // here, then grants its default 30-second shutdown window.
+  const handoverMs = legacyEngine ? 100_000 : 0;
+  const srv = await createServer({ legacyEngine, handoverMs, handoverGeneration: process.env.RENDER_GIT_COMMIT, ratePerMinute: process.env.BLOODBOARD_RATE_PER_MINUTE ? Number(process.env.BLOODBOARD_RATE_PER_MINUTE) : undefined, joinsPerMinute: process.env.BLOODBOARD_JOINS_PER_MINUTE ? Number(process.env.BLOODBOARD_JOINS_PER_MINUTE) : undefined, mode, tls, trustProxy: hosted || has('trust-proxy'), idleMinutes: hosted ? 0 : flag('idle-minutes') ? Number(flag('idle-minutes')) : undefined, code, store, webDir: flag('web', webDefault), journalDir: hosted ? undefined : flag('journal-dir', join(here, 'rooms')), resume: hosted ? undefined : flag('resume') });
   const port = await srv.listen(Number(flag('port', process.env.PORT ?? '8787')), host);
   const scheme = tls ? 'https' : 'http';
   const addrs = loopback ? [{ name: 'loopback', address: host === '::1' ? '[::1]' : '127.0.0.1' }] : lanAddresses();

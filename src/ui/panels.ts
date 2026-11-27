@@ -8,6 +8,7 @@ import { endHungryButton } from './tray';
 import { sideClock, totalClock } from './clock';
 import { playerKitColors } from './player-art';
 import { skillArtIcon } from './skill-art';
+import { waitingFor } from '../ai/index';
 
 const ACTION_NAMES: Record<string, string> = { move: 'Move', blitz: 'Blitz', block: 'Block', pass: 'Pass', handoff: 'Hand-off', secure: 'Secure the Ball', foul: 'Foul', ttm: 'Throw Team-mate', special: 'Special' };
 const WEATHER: Record<string, string> = { perfect: 'Perfect Conditions', verySunny: 'Very Sunny (−1 Passing Ability Tests)', pouringRain: 'Pouring Rain (−1 pick up / catch / intercept)', blizzard: 'Blizzard (−1 Rush; Quick/Short passes only)', swelteringHeat: 'Sweltering Heat (no effect during a Turn)' };
@@ -27,61 +28,127 @@ export function teamChip(app: App, t: TeamId) {
 // Scoreboard
 // ---------------------------------------------------------------------------
 
+const scoreDetailsOpen = new WeakMap<App['st']['ctx'], boolean>();
+const HALF_LABELS = { 1: 'First half', 2: 'Second half', 3: 'Extra time' };
+const PHASE_LABELS: Partial<Record<GameState['phase'], string>> = {
+  setup: 'Setting up position',
+  driveSetup: 'Set-up',
+  touchdown: 'Touchdown',
+  halfOver: 'End of half',
+  pregame: 'Pre-game',
+  kickoff: 'Kick-off',
+  fullTime: 'Full time',
+};
+
+function scoreKickoffEvent(g: GameState): string | null {
+  const phase = g.match?.pendingPhase;
+  if (phase?.type === 'charge') return 'Charge!';
+  if (g.phase !== 'kickoff' || !phase) return null;
+  switch (phase.type) {
+    case 'quickSnap': return phase.alert ? 'Alert Defence' : 'Quick Snap';
+    case 'solidDefence': return 'Solid Defence';
+    case 'dwarfenWisdom': return 'Dwarfen Wisdom';
+    case 'swarming': return 'Swarming';
+  }
+}
+
 export function renderScoreboard(app: App): HTMLElement {
   const g = app.game;
   const { awayKit } = playerKitColors(g.teams.A.color, g.teams.B.color, g.teams.B.accent);
+  const turnLimit = E.rulesFor(g).turnsPerHalf;
+  const playing = g.phase === 'play' ? g.turn.active : waitingFor(g);
+  const period = g.match && g.phase !== 'pregame' ? HALF_LABELS[g.match.half] : null;
+  const turn = g.phase === 'play' && g.match?.pendingPhase?.type !== 'charge'
+    ? `Turn ${g.teams[g.turn.active].turn}/${turnLimit}` : null;
+  const phase = PHASE_LABELS[g.phase];
+  const kickoff = scoreKickoffEvent(g);
+  const replay = app.st.ctx.kind === 'replay' ? 'Replay' : null;
+  const notice = g.pending ? 'Decision pending' : app.playbackActive() ? 'Dice playback' : null;
+  const teamStyle = (t: TeamId) => `--c:${t === 'B' && awayKit ? awayKit : g.teams[t].color};--a:${g.teams[t].accent}`;
+  const parts = (values: Array<string | HTMLElement | null | undefined>) => values
+    .filter((value): value is string | HTMLElement => value != null)
+    .flatMap((value, i) => [
+      i ? h('span', { class: 'score-phase-divider', 'aria-hidden': 'true' }, ' · ') : null,
+      typeof value === 'string' ? h('span', null, value) : value,
+    ]);
+
   const side = (t: TeamId) => {
     const tm = g.teams[t];
-    const active = g.turn.active === t && g.phase === 'play';
+    const active = playing === t;
     const leader = tm.leaderReroll ? h('span', { class: 'rr leader', title: 'Leader Re-roll (usable while a Leader is on the pitch, p.130)' }, 'L') : null;
     const clk = sideClock(app, t);
     return h(
       'div',
-      { class: `sb-team ${active ? 'active' : ''} ${t === 'B' ? 'right' : ''}`, style: `--c:${t === 'B' && awayKit ? awayKit : tm.color};--a:${tm.accent}` },
-      h('div', { class: 'sb-name' }, h('span', { class: 'sb-swatch' }), h('span', { class: 'sb-team-name', title: tm.name }, tm.name), isComputerTeam(app, t) ? h('span', { class: 'sb-cpu', title: 'Coached by the computer' }, 'COMPUTER') : null, active ? h('span', { class: 'sb-turnflag' }, 'TO PLAY') : null),
+      { class: `sb-team ${active ? 'active' : ''} ${t === 'B' ? 'right' : ''}`, style: teamStyle(t) },
+      h('div', { class: 'sb-name' }, h('span', { class: 'sb-swatch' }), h('span', { class: 'sb-team-name', title: tm.name, 'data-bb-no-translate': true }, tm.name), isComputerTeam(app, t) ? h('span', { class: 'sb-cpu', title: 'Coached by the computer' }, 'COMPUTER') : null, active ? h('span', { class: 'sb-turnflag' }, 'TO PLAY') : null),
       h(
         'div',
         { class: 'sb-meta' },
-        h('span', { title: 'Turn marker' }, `Turn ${tm.turn}/${E.rulesFor(g).turnsPerHalf}`),
+        h('span', { title: 'Turn marker' }, `Turn ${tm.turn}/${turnLimit}`),
         h('span', { class: 'sep' }, '·'),
-        h('span', { title: 'Team Re-rolls remaining' }, uiIcon('dice'), 'Re-rolls ', ...Array.from({ length: Math.min(tm.rerolls, 8) }, () => h('span', { class: 'rr' }, '')), tm.rerolls === 0 ? h('span', { class: 'muted' }, '0') : null, leader),
+        h('span', { title: 'Team Re-rolls remaining' }, uiIcon('dice'), 'Re-rolls ',
+          h('b', { class: 'sb-reroll-count' }, tm.rerolls),
+          ...Array.from({ length: Math.min(tm.rerolls, 8) }, () => h('span', { class: 'rr', 'aria-hidden': 'true' }, '')),
+          tm.rerolls === 0 || tm.rerolls > 8 ? h('span', { class: 'sb-reroll-fallback muted', 'aria-hidden': 'true' }, tm.rerolls) : null,
+          leader),
         clk ? h('span', { class: 'sep' }, '·') : null,
         clk,
       ),
     );
   };
-  const score = h('div', { class: 'sb-score' }, h('span', null, String(g.teams.A.score)), h('span', { class: 'dash' }, '–'), h('span', null, String(g.teams.B.score)));
-  const phase =
-    g.phase === 'setup'
-      ? h('span', { class: 'pill' }, 'Setting up position')
-      : g.phase === 'touchdown'
-        ? h('span', { class: 'pill gold' }, 'Touchdown — drive over')
-        : g.phase === 'halfOver'
-          ? h('span', { class: 'pill' }, 'End of half')
-          : g.phase === 'pregame'
-            ? h('span', { class: 'pill' }, 'Pre-game')
-            : g.phase === 'driveSetup'
-              ? h('span', { class: 'pill' }, `Set-up · Drive ${g.match?.drive ?? ''}`)
-              : g.phase === 'kickoff'
-                ? h('span', { class: 'pill' }, 'Kick-off')
-                : g.phase === 'fullTime'
-                  ? h('span', { class: 'pill gold' }, 'Full time')
-                  : g.match?.pendingPhase?.type === 'charge'
-                    ? h('span', { class: 'pill live' }, `${g.teams[g.turn.active].name}: Charge!`)
-                    : h('span', { class: 'pill live' }, `${g.teams[g.turn.active].name} Turn ${g.teams[g.turn.active].turn}${g.match ? g.match.half === 3 ? ' · extra time' : ` · half ${g.match.half}` : ''}`);
-  return h(
+  const detailPhase = g.phase === 'driveSetup' && g.match ? `Set-up · Drive ${g.match.drive}`
+    : g.phase === 'touchdown' ? 'Touchdown — drive over' : phase;
+  const mark = g.phase === 'play' ? 'live' : g.phase === 'touchdown' || g.phase === 'fullTime' ? 'gold' : '';
+  const score = h('div', { class: 'sb-score' }, h('span', null, g.teams.A.score), h('span', { class: 'dash' }, '–'), h('span', null, g.teams.B.score));
+  const details = h(
     'div',
-    { class: 'scoreboard' },
+    { class: 'scoreboard', id: 'score-details' },
     side('A'),
     h(
       'div',
       { class: 'sb-mid' },
       E.isSevens(g) ? h('div', { class: 'sb-variant', title: 'Blood Bowl Sevens — Spike! Journal 22 (2026): 20 × 11 pitch, 7 players, 6 Turns a half' }, 'BLOOD BOWL SEVENS') : null,
-      h('div', { class: 'sb-midrow' }, score, phase),
+      h('div', { class: 'sb-midrow' }, score,
+        h('span', { class: `pill ${mark}` }, parts([detailPhase, kickoff, period, turn, notice, replay]))),
       h('div', { class: 'sb-weather' }, h('span', { title: 'Weather (p.46)' }, WEATHER[g.weather] ?? g.weather), totalClock(app)),
     ),
     side('B'),
   );
+
+  const compactSide = (t: TeamId) => {
+    const tm = g.teams[t];
+    const active = playing === t;
+    return h('span', { class: `score-strip-team ${active ? 'active' : ''}`, style: teamStyle(t) },
+      h('span', { class: 'sb-swatch', 'aria-hidden': 'true' }),
+      h('span', { class: 'score-strip-name', title: tm.name, 'data-bb-no-translate': true }, tm.name),
+      active ? h('span', { class: 'score-strip-arrow', 'aria-hidden': 'true' }, '▸') : null,
+      active ? h('span', { class: 'score-strip-reader' }, 'TO PLAY') : null);
+  };
+  const ctx = app.st.ctx;
+  const display = h('div', { class: 'score-display' });
+  const toggle = h('button', { type: 'button', id: 'score-strip-toggle', class: 'score-strip', title: 'Score details',
+    'aria-controls': details.id, onclick: () => setExpanded(display.dataset.expanded !== 'true') },
+    h('span', { class: 'score-strip-reader' }, 'Score details'),
+    compactSide('A'),
+    h('span', { class: 'score-strip-score' }, `${g.teams.A.score}–${g.teams.B.score}`),
+    compactSide('B'),
+    h('span', { class: `score-strip-phase ${mark}` }, parts([period, turn, phase, kickoff, notice, replay])),
+    h('span', { class: 'score-strip-chevron', 'aria-hidden': 'true' }, '›'));
+  function setExpanded(expanded: boolean) {
+    scoreDetailsOpen.set(ctx, expanded);
+    display.dataset.expanded = String(expanded);
+    toggle.setAttribute('aria-expanded', String(expanded));
+  }
+  setExpanded(scoreDetailsOpen.get(ctx) === true);
+  display.addEventListener('keydown', ev => {
+    if (ev.key !== 'Escape' || display.dataset.expanded !== 'true' || !toggle.offsetWidth) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    setExpanded(false);
+    toggle.focus();
+  });
+  display.append(toggle, details);
+  return display;
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +309,8 @@ function renderPlayerCard(app: App, p: Player, separateInspection: boolean): HTM
       );
     }
     const row = h('div', { class: 'btnrow' });
+    const chomp = proneChompButton(app, p, 'blitz-with-chomp');
+    if (chomp) row.appendChild(chomp);
     const stand = standUpButton(app, p, 'stand-up-now');
     if (stand) row.appendChild(stand);
     if (acting && act?.bloodlust === 'hungry') row.appendChild(endHungryButton(app, p.id, 'pc-end-hungry'));
@@ -260,6 +329,17 @@ export function squigRageButton(app: App, p: Player, id: string): HTMLElement | 
   return h('button', { class: 'btn primary', id, title: 'Roll Squig Rage before choosing an action.', onclick: () => {
     app.runSimple({ kind: 'activateSquig', playerId: p.id });
   } }, 'Activate and roll Squig Rage');
+}
+
+export function proneChompButton(app: App, p: Player, id: string): HTMLElement | null {
+  const g = app.game;
+  if (p.stance !== 'prone' || !E.hasSkill(p, 'monstrousMouth') || g.pending || app.st.draft || app.playbackActive()
+      || app.st.view !== 'play' || controlledElsewhere(app, p.team) || E.canActivateSquig(g, p)
+      || !E.actionOptions(g, p).some(o => o.action === 'blitz' && o.enabled)) return null;
+  const act = g.turn.activation;
+  if (act?.playerId === p.id && !act.over && !act.awaitingDeclaration) return null;
+  return h('button', { class: 'btn', id, title: 'Stand up during a Blitz and use Chomp instead of the Block (p.131).',
+    onclick: () => app.startDraft('blitz', { special: 'monstrousMouth' }) }, 'Blitz with Chomp');
 }
 
 /** Explicit immediate action; pitch clicks still build editable movement routes. */
@@ -350,6 +430,21 @@ export function eventLine(e: GameEvent) {
 
 const FACE_GLYPH: Record<string, string> = { playerDown: '☠', bothDown: '✖', push: '➜', stumble: '!', pow: '✸' };
 
+/** Show every injury competing for this coach’s medical resources before they commit one. */
+export function renderMedicalChoices(req: DecisionRequest): HTMLElement | null {
+  const rows = req.context?.multipleBlockInjuries;
+  if (req.type !== 'apothecary' || !Array.isArray(rows) || rows.length < 2) return null;
+  const list = h('ul', { class: 'medical-choices' });
+  for (const [i, row] of rows.entries()) {
+    if (!row || typeof row.label !== 'string' || typeof row.result !== 'string') return null;
+    const repeated = rows.some((other, j) => j !== i && other?.playerId === row.playerId);
+    list.appendChild(h('li', { 'aria-current': i === req.context?.injuryIndex ? 'step' : undefined },
+      row.label, repeated ? ' · ' : '', repeated ? (row.occurrence === 1 ? 'First injury' : 'Second injury') : '',
+      ' — ', row.detail?.characteristic ? E.casualtyDescription(row.detail) : row.result));
+  }
+  return list;
+}
+
 function renderComputerDeciding(app: App, req: DecisionRequest, events: GameEvent[]): HTMLElement {
   const tm = app.game.teams[req.team];
   const paused = app.st.computer.paused;
@@ -361,6 +456,7 @@ function renderComputerDeciding(app: App, req: DecisionRequest, events: GameEven
       { class: 'card decision', style: `--c:${tm.color}` },
       h('div', { class: 'row-between' }, h('h3', null, 'The computer decides'), h('span', { class: 'pill', style: `background:${tm.color};color:${tm.accent}` }, `${tm.name} (computer)`)),
       h('p', { class: 'prompt' }, req.prompt, ' ', ruleTag(req.rule)),
+      renderMedicalChoices(req),
       h('p', { class: 'small muted' }, paused ? 'The computer is paused — Resume it in its card.' : 'Choosing…'),
     ),
     h('div', { class: 'card' }, h('h4', null, 'So far in this action'), h('ol', { class: 'events compact' }, events.map((e) => eventLine(e)))),
@@ -375,6 +471,7 @@ function renderDecision(app: App, req: DecisionRequest, events: GameEvent[]): HT
     { class: 'card decision', style: `--c:${tm.color}` },
     h('div', { class: 'row-between' }, h('h3', null, 'Decision needed'), h('span', { class: 'pill', style: `background:${tm.color};color:${tm.accent}` }, `${tm.name} coach decides`)),
     h('p', { class: 'prompt' }, req.prompt, ' ', ruleTag(req.rule)),
+    renderMedicalChoices(req),
     pool ? h('div', { class: 'dicepool' }, pool.map((f) => h('span', { class: `bdie f-${f}`, title: E.BLOCK_FACE_LABEL[f as keyof typeof E.BLOCK_FACE_LABEL] }, FACE_GLYPH[f] ?? '?', h('small', null, E.BLOCK_FACE_LABEL[f as keyof typeof E.BLOCK_FACE_LABEL])))) : null,
     h(
       'div',
@@ -415,7 +512,7 @@ export function desperateControls(app: App, idSuffix = ''): HTMLElement | null {
   const act = g.turn.activation;
   const continuing = !!act && act.playerId === p.id && !act.awaitingDeclaration;
   const opts: Array<['razzleDazzle' | 'grudgeMatch' | 'setPiece', string]> = [];
-  if (!continuing && E.desperateLeft(g, p.team, 'razzleDazzle') && d.action !== 'special') opts.push(['razzleDazzle', 'Razzle-Dazzle: a second, different Action this activation (not two with a Move)']);
+  if (!continuing && E.desperateLeft(g, p.team, 'razzleDazzle') && (d.action !== 'special' || (E.ffbParity(g, 11) && d.special !== 'ballAndChain'))) opts.push(['razzleDazzle', 'Razzle-Dazzle: a second, different Action this activation (not two with a Move)']);
   if (!continuing && d.action === 'foul' && E.desperateLeft(g, p.team, 'grudgeMatch')) opts.push(['grudgeMatch', 'Grudge Match: Foul even if the team already did, and no Sent-off']);
   if (d.action === 'pass' && !d.hailMary && E.desperateLeft(g, p.team, 'setPiece')) opts.push(['setPiece', 'Set Piece: Accurate on any 2+, caught on any 2+']);
   if (!opts.length) return null;
@@ -680,12 +777,11 @@ function unresolvedNote(s: OutcomeSummary | null) {
   return h('p', { class: `small ${u >= 0.05 ? 'warn' : 'muted'}` }, `Exact to within ${txt}: that share of outcomes (extremely long chains of bounces or throw-ins) was not enumerated, so any figure could be up to that much higher. Nothing is estimated.`);
 }
 
-function renderOutcomes(app: App, plan: PlanResult): HTMLElement {
+function renderOutcomes(app: App, plan: PlanResult, teamRerollHeader: string | null): HTMLElement {
   const wo = plan.withoutTeamRerolls;
   const w = plan.withTeamRerolls;
   const g = app.game;
-  const tr = g.teams[g.turn.active].rerolls + (g.teams[g.turn.active].leaderReroll ? 1 : 0);
-  const showB = tr > 0;
+  const showB = teamRerollHeader !== null;
   const input = plan.input;
   const rows: HTMLElement[] = [];
   if (!wo || !w) return h('div');
@@ -716,7 +812,7 @@ function renderOutcomes(app: App, plan: PlanResult): HTMLElement {
   const table = h(
     'table',
     { class: 'outcomes' },
-    h('thead', null, h('tr', null, h('th', null, 'Outcome'), h('th', null, 'No Team Re-rolls'), showB ? h('th', null, `Using Team Re-rolls (${tr})`) : null, h('th', null, ''))),
+    h('thead', null, h('tr', null, h('th', null, 'Outcome'), h('th', null, 'No Team Re-rolls'), showB ? h('th', null, teamRerollHeader) : null, h('th', null, ''))),
     h('tbody', null, rows),
   );
   const falls = Object.entries(wo.fallSquares).filter(([, v]) => v > 1e-9);
@@ -730,7 +826,7 @@ function renderOutcomes(app: App, plan: PlanResult): HTMLElement {
   );
 }
 
-function combineBox(plan: PlanResult) {
+function combineBox(plan: PlanResult, showTeamRerolls: boolean) {
   const d6 = plan.steps.filter((s0): s0 is StepRecord & { pSingle: number } => s0.kind !== 'block' && s0.pSingle !== null);
   if (!d6.length || !plan.withoutTeamRerolls || !plan.withTeamRerolls) return null;
   const good = (s0: StepRecord & { pSingle: number }) => (s0.by === 'opponent' ? 1 - s0.pSingle : s0.pSingle);
@@ -741,7 +837,7 @@ function combineBox(plan: PlanResult) {
     { class: 'combine' },
     h('div', null, h('span', { class: 'muted' }, hasBlock ? 'All dice rolls before the Block go your way first time: ' : 'Every roll goes your way first time (product of the chances): '), h('b', null, pct(prod)), ' = ', d6.map((s0) => (s0.by === 'opponent' ? `(1 − ${pct(s0.pSingle, 1)})` : pct(s0.pSingle, 1))).join(' × ')),
     h('div', null, h('span', { class: 'muted' }, 'Exactly, using free skill re-rolls and Pro but no Team Re-roll: '), h('b', null, pct(plan.withoutTeamRerolls.pCompleted))),
-    plan.teamRerollsAvailable > 0 ? h('div', null, h('span', { class: 'muted' }, 'Exactly, also spending Team Re-rolls on failures (Loner checks included): '), h('b', null, pct(plan.withTeamRerolls.pCompleted))) : null,
+    showTeamRerolls ? h('div', null, h('span', { class: 'muted' }, 'Exactly, also spending Team Re-rolls on failures (Loner checks included): '), h('b', null, pct(plan.withTeamRerolls.pCompleted))) : null,
   );
 }
 
@@ -786,10 +882,16 @@ function renderPassAnalysis(plan: PlanResult) {
     { class: 'blockbox' },
     h('h4', null, `${p.range} to ${E.board.fmt(p.target)}`),
     h('p', { class: 'small' }, `Passing Ability ${p.pa}+ with ${m}.`, ' ', ruleTag({ page: 71, title: 'Test for Accuracy' })),
+    h('p', { class: 'small muted' }, 'First roll, before re-rolls.'),
     h(
       'table',
       { class: 'outcomes' },
-      h('tbody', null, outcomeRow(p.hailMary ? 'Lands inaccurately (Hail Mary)' : 'Accurate', p.hailMary ? p.pInaccurate : p.pAccurate, undefined, 'good', false), p.hailMary ? null : outcomeRow('Inaccurate → Scatter (3)', p.pInaccurate, undefined, '', false), outcomeRow('Fumbled → Turnover', p.pFumble, undefined, 'bad', false)),
+      h('tbody', null,
+        outcomeRow(p.hailMary ? 'Lands inaccurately (Hail Mary)' : 'Accurate', p.hailMary ? p.pInaccurate : p.pAccurate, undefined, 'good', false),
+        p.hailMary ? null : outcomeRow('Inaccurate → Scatter (3)', p.pInaccurate, undefined, '', false),
+        outcomeRow('Fumbled → Turnover', p.pFumble, undefined, 'bad', false),
+        p.pSafePass === undefined ? null : outcomeRow('Safe Pass → Keep the ball', p.pSafePass, undefined, '', false),
+      ),
     ),
     p.hailMary
       ? h('p', { class: 'small muted' }, 'A Hail Mary Pass cannot be Intercepted (p.129).')
@@ -821,27 +923,29 @@ function renderPlan(app: App): HTMLElement {
   if (plan?.ok) {
     const wo = plan.withoutTeamRerolls;
     const w = plan.withTeamRerolls;
-    const tr = g.teams[g.turn.active].rerolls;
+    const team = g.teams[g.turn.active];
+    const tr = team.rerolls + (team.leaderReroll ? 1 : 0);
+    const teamRerollHeader = team.mascotReroll ? 'Using Team Re-rolls (including Team Mascot)' : tr > 0 ? `Using Team Re-rolls (${tr})` : null;
     card.appendChild(
       h(
         'div',
         { class: 'headline' },
         h('div', { class: 'big' }, pct(wo?.pCompleted ?? 0)),
-        h('div', null, h('div', null, 'chance the action completes as planned'), h('div', { class: 'small muted' }, 'with skill re-rolls/Pro, no Team Re-rolls', tr > 0 && w ? ` · ${pct(w.pCompleted)} if you also use Team Re-rolls` : '')),
+        h('div', null, h('div', null, 'chance the action completes as planned'), h('div', { class: 'small muted' }, 'with skill re-rolls/Pro, no Team Re-rolls', teamRerollHeader && w ? ` · ${pct(w.pCompleted)} if you also use Team Re-rolls` : '')),
         h('div', { class: 'risk' }, h('div', { class: 'small muted' }, 'Turnover'), h('b', null, pct(wo?.pTurnover ?? 0))),
       ),
     );
     card.appendChild(h('h4', null, 'Steps and dice'));
     card.appendChild(stepRows(plan.steps, app));
     if (review) {
-      const cb = combineBox(plan);
+      const cb = combineBox(plan, teamRerollHeader !== null);
       if (cb) card.appendChild(cb);
       const ba = renderBlockAnalysis(plan);
       if (ba) card.appendChild(ba);
       const pa = renderPassAnalysis(plan);
       if (pa) card.appendChild(pa);
       card.appendChild(h('h4', null, 'Outcomes and branches'));
-      card.appendChild(renderOutcomes(app, plan));
+      card.appendChild(renderOutcomes(app, plan, teamRerollHeader));
       card.appendChild(h('details', { class: 'assume', open: true }, h('summary', null, 'Assumptions behind these numbers'), h('ul', null, plan.assumptions.map((a) => h('li', null, a)))));
     } else {
       const pa = renderPassAnalysis(plan);
@@ -850,10 +954,10 @@ function renderPlan(app: App): HTMLElement {
   }
   const btns = h('div', { class: 'btnrow sticky' });
   if (!review) {
-    btns.appendChild(h('button', { class: 'btn primary', id: 'execute-plan', disabled: !plan?.ok || app.st.planBusy, onclick: () => app.confirmNow() }, 'Execute now'));
-    btns.appendChild(h('button', { class: 'btn', disabled: !plan?.ok || app.st.planBusy, onclick: () => app.review() }, 'Details'));
+    btns.appendChild(h('button', { class: 'btn primary', id: 'execute-plan', disabled: !app.canConfirmDraft, onclick: () => app.confirmNow() }, app.checksOnConfirm ? 'Check and execute' : 'Execute now'));
+    btns.appendChild(h('button', { class: 'btn', disabled: app.st.planBusy || (plan && !plan.ok), onclick: () => app.review() }, 'Details'));
   } else {
-    btns.appendChild(h('button', { class: 'btn primary', disabled: !plan?.ok || app.st.planBusy, onclick: () => app.confirmNow(), id: 'confirm-btn' }, 'Execute now'));
+    btns.appendChild(h('button', { class: 'btn primary', disabled: !app.canConfirmDraft, onclick: () => app.confirmNow(), id: 'confirm-btn' }, 'Execute now'));
     btns.appendChild(h('button', { class: 'btn', onclick: () => app.backToPlan() }, '← Edit plan'));
   }
   btns.appendChild(h('button', { class: 'btn ghost', onclick: () => app.cancelDraft() }, 'Cancel plan'));

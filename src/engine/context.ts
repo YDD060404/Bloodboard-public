@@ -1,5 +1,5 @@
 import { allFaces, blockFace, DIFFICULTY_TILT, type DiceSource, type RollResult, type RollSpec } from './dice';
-import { expireChomped } from './state';
+import { expireChomped, ffbParity, findPlayer } from './state';
 import type { BoardSnap, DecisionRecord, DecisionRequest, DiceRecord, GameEvent, GameState, RuleRef, TeamId } from './types';
 
 /** Assumptions used to answer decisions when the engine explores outcomes. */
@@ -70,8 +70,14 @@ export interface StepRecord {
 export type PolicyDecider = (req: DecisionRequest, ctx: Ctx) => string;
 
 export class Ctx {
+  /** Present only while the two declared Multiple Block results are being evaluated. */
+  multipleBlock?: import('./injury').MultipleBlockResolution;
+  /** Surviving league wounds checked only after all casualties from simultaneous Blocks have been settled. */
+  deferredGettingEven?: Array<() => void>;
   events: GameEvent[] = [];
   steps: StepRecord[] = [];
+  /** Optional observer for the single preview trace, before a test rolls. */
+  inspectStep?: (step: StepRecord) => void;
   turnover: { reason: string; rule: RuleRef } | null = null;
   touchdown: { team: TeamId; playerId: string } | null = null;
   completed = false;
@@ -104,6 +110,15 @@ export class Ctx {
   private pendingDice: DiceRecord[] = [];
 
   emit(type: GameEvent['type'], text: string, rule?: RuleRef, data?: Record<string, unknown>): void {
+    // Keep Grak's last square if a fall or ejection removes him before placing Crumbleberry.
+    if ((type === 'move' || type === 'push' || type === 'status') && typeof data?.playerId === 'string' &&
+      data.playerId === this.s.turn.activation?.playerId && ffbParity(this.s, 11)) {
+      const actor = findPlayer(this.s, data.playerId);
+      if (actor?.star === 'grak' && actor.pos) {
+        const partner = this.s.players.find((player) => player.carriedBy === actor.id);
+        if (partner) partner.carriedFrom = { ...actor.pos };
+      }
+    }
     // A square can be left and re-entered during one input. Expire Chomp as
     // soon as a movement, injury or status change is reported.
     if (type === 'move' || type === 'push' || type === 'injury' || type === 'status' || type === 'note' || type === 'turnover') expireChomped(this.s);
@@ -179,7 +194,9 @@ export class Ctx {
 
   /** Record a step for plan traces (ignored during execution). */
   step(rec: StepRecord): void {
-    if (this.mode === 'plan') this.steps.push(rec);
+    if (this.mode !== 'plan') return;
+    this.steps.push(rec);
+    this.inspectStep?.(rec);
   }
 
   setTurnover(reason: string, rule: RuleRef): void {

@@ -20,23 +20,26 @@ export function renderInspection(app: App, id: string | null, hovering: boolean)
   return card;
 }
 
-/** Tabletop-style three-zone strip; engine locations remain unchanged. */
+/** Team status and off-pitch players in the shared match rail. */
 export function renderDugout(app: App, team: TeamId, hover: (id: string | null) => void): HTMLElement {
   const shown = app.displayGame(), tm = shown.teams[team];
   const players = shown.players.filter(p => p.team === team);
   const box = h('section', { class: 'dugout-team', 'data-team': team, style: '--team-color:' + tm.color + ';--team-accent:' + tm.accent, 'aria-label': tm.name },
-    h('header', { class: 'dugout-title' }, h('b', { 'data-bb-no-translate': true }, tm.name), h('span', { class: 'small' }, 'On pitch', ' ' + players.filter(p => p.location === 'pitch').length + ' / ' + players.length)));
+    h('header', { class: 'dugout-title' }, h('b', { title: tm.name, 'data-bb-no-translate': true }, tm.name), h('span', null, 'On pitch', ' ' + players.filter(p => p.location === 'pitch').length + ' / ' + players.length)));
   const list = h('div', { class: 'dugout-list' });
   for (const [location, label] of [['cas', 'Casualties'], ['ko', 'Knocked out'], ['reserves', 'Reserves']] as const) {
-    const off = players.filter(p => p.location === location);
-    list.appendChild(h('section', { class: 'dugout-group ' + (location === 'reserves' ? 'reserves' : ''), 'data-box': location },
-      h('div', { class: 'dugout-group-head' }, h('span', null, label), h('b', null, String(off.length))),
-      h('div', { class: 'dugout-players' }, ...off.map(playerButton), off.length ? null : h('span', { class: 'dugout-empty', title: 'No players in this box.' }, '—'))));
+    list.appendChild(group(location, label));
   }
+  if (players.some(p => p.location === 'sentOff')) list.appendChild(group('sentOff', 'Sent off'));
   box.appendChild(list);
-  const sent = players.filter(p => p.location === 'sentOff');
-  if (sent.length) box.querySelector('.dugout-title')?.appendChild(h('div', { class: 'dugout-sent-off', 'data-box': 'sentOff' }, h('span', null, 'Sent off'), h('b', null, String(sent.length)), ...sent.map(playerButton)));
   return box;
+
+  function group(location: Player['location'], label: string): HTMLElement {
+    const off = players.filter(p => p.location === location);
+    return h('section', { class: 'dugout-group' + (off.length ? ' occupied' : ''), 'data-box': location },
+      h('div', { class: 'dugout-group-head' }, h('span', null, label), h('b', null, String(off.length))),
+      off.length ? h('div', { class: 'dugout-players' }, ...off.map(playerButton)) : null);
+  }
 
   function playerButton(p: Player): HTMLButtonElement {
     const editor = app.st.ctx.kind === 'practice' && app.st.view === 'setup';

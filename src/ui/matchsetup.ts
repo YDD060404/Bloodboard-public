@@ -38,7 +38,7 @@ const SIDE: Record<'p1' | 'p2', { team: TeamId; label: string; end: string }> = 
 /** Open the set-up of a mode (and optionally a format). */
 export function openSetup(app: App, mode: SetupMode, format?: TeamFormat): void {
   const cfg = modeCfg(mode);
-  if (format && mode !== 'league') {
+  if (format) {
     cfg.format = format;
     saveSetupStore();
   }
@@ -293,7 +293,7 @@ export function startFromSetup(app: App, mode: SetupMode, cfg: ModeCfg = modeCfg
       const saved = spent > 0 ? teamCache.get((t === 'A' ? r1 : r2).team!.id) : undefined;
       if (!saved) continue;
       const upd: TeamDef = JSON.parse(JSON.stringify(saved));
-      upd.treasury = Math.max(0, (upd.treasury ?? 0) - spent);
+      upd.treasury = Math.max(0, (upd.variant === 'sevens' ? E.sevensLeagueTreasury(upd) : upd.treasury ?? 0) - spent);
       void saveTeam(app, upd, false);
     }
   }
@@ -529,7 +529,7 @@ function sidePanel(app: App, mode: SetupMode, cfg: ModeCfg, key: 'p1' | 'p2', re
         { class: 'small teamline', id: `${key}-summary` },
         h('b', null, t.name),
         ` — ${t.players.length} players, ${t.rerolls} Team Re-roll${t.rerolls === 1 ? '' : 's'}${t.apothecary ? ', Apothecary' : ''}`,
-        mode === 'league' ? ` · CTV ${E.currentTeamValue(t).toLocaleString('en-GB')} gp · Treasury ${(t.treasury ?? 0).toLocaleString('en-GB')} gp` : ` · ${cost.total.toLocaleString('en-GB')} of ${E.teamBudget(t).toLocaleString('en-GB')} gp`,
+        mode === 'league' ? ` · CTV ${E.currentTeamValue(t).toLocaleString('en-GB')} gp · Treasury ${(t.variant === 'sevens' ? E.sevensLeagueTreasury(t) : t.treasury ?? 0).toLocaleString('en-GB')} gp` : ` · ${cost.total.toLocaleString('en-GB')} of ${E.teamBudget(t).toLocaleString('en-GB')} gp`,
         sp ? ` · Skill Points ${sp.spent}/${sp.allowance}${t.players.some((p) => p.boughtSkill) ? ` (${t.players.filter((p) => p.boughtSkill).map((p) => `#${p.number} ${E.SKILL_BY_ID[p.boughtSkill!]?.name ?? p.boughtSkill}`).join(', ')})` : ''}` : '',
         stars.length ? ` · Star Players: ${stars.join(', ')}` : '',
       ),
@@ -767,7 +767,6 @@ export function renderMatchSetup(app: App): HTMLElement {
   const qp = quickEditing(app);
   const mode: SetupMode = qp ? qp.mode : app.st.setupMode ?? (app.st.teamKind as SetupMode);
   const cfg = qp ? qp.cfg : modeCfg(mode);
-  if (mode === 'league') cfg.format = 'standard';
   const r1 = resolveSide(mode, cfg, 'p1');
   const r2 = resolveSide(mode, cfg, 'p2');
   const errs = [...r1.errors, ...r2.errors];
@@ -781,9 +780,9 @@ export function renderMatchSetup(app: App): HTMLElement {
       h('span', { class: 'flabel' }, 'Rules'),
       h(
         'select',
-        { id: 'setup-rules', onchange: (e: Event) => { cfg.rules = (e.target as HTMLSelectElement).value as 'full' | 'introductory'; remember(app); } },
-        h('option', { value: 'full', selected: cfg.rules === 'full' }, 'Full: Fan Factor, Weather and Kick-off Events'),
-        h('option', { value: 'introductory', selected: cfg.rules === 'introductory' }, 'Introductory (p.44): no Fan Factor, Weather or Kick-off Events'),
+        { id: 'setup-rules', disabled: mode === 'league' && cfg.format === 'sevens', onchange: (e: Event) => { cfg.rules = (e.target as HTMLSelectElement).value as 'full' | 'introductory'; remember(app); } },
+        h('option', { value: 'full', selected: cfg.rules === 'full' || (mode === 'league' && cfg.format === 'sevens') }, 'Full: Fan Factor, Weather and Kick-off Events'),
+        h('option', { value: 'introductory', selected: cfg.rules === 'introductory' && !(mode === 'league' && cfg.format === 'sevens') }, 'Introductory (p.44): no Fan Factor, Weather or Kick-off Events'),
       ),
     ),
   );
@@ -865,9 +864,7 @@ export function renderMatchSetup(app: App): HTMLElement {
         app.set({ setupMode: m });
       } else openSetup(app, m);
     }),
-    mode === 'league'
-      ? h('p', { class: 'small muted' }, 'League matches are 11-a-side (Sevens League play, Spike! 22 pp.14-17, is not in the app).')
-      : segment<TeamFormat>('setup-format', cfg.format, [['standard', '11-a-side'], ['sevens', 'Sevens']], (f) => {
+    segment<TeamFormat>('setup-format', cfg.format, [['standard', '11-a-side'], ['sevens', 'Sevens']], (f) => {
           cfg.format = f;
           if (mode !== 'allstar' && !cfg.budgetCustom) cfg.budget = f === 'sevens' ? 600_000 : mode === 'tournament' ? 1_100_000 : 1_000_000;
           if (mode === 'allstar') cfg.allStar.maxStars = Math.min(cfg.allStar.maxStars, f === 'sevens' ? 11 : 16);
@@ -953,7 +950,7 @@ export function renderMatchSetup(app: App): HTMLElement {
 /** A name for a new Quick Match preset from its set-up, e.g. "Sevens Tournament: Human v Computer". */
 export function presetName(mode: SetupMode, cfg: ModeCfg): string {
   const c = (k: 'p1' | 'p2') => (cfg[k].controller === 'human' ? 'Human' : 'Computer');
-  return `${mode !== 'league' && cfg.format === 'sevens' ? 'Sevens ' : ''}${MODE_LABEL[mode]}: ${c('p1')} v ${c('p2')}`;
+  return `${cfg.format === 'sevens' ? 'Sevens ' : ''}${MODE_LABEL[mode]}: ${c('p1')} v ${c('p2')}`;
 }
 
 let setupErrors: string[] = [];

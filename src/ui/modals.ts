@@ -223,7 +223,7 @@ function helpModal(app: App) {
         h('li', null, h('b', null, 'Execute'), ': whenever a coach has a choice (re-roll, block die, push square, skills…) play pauses and that coach decides — block dice and re-rolls right in the dice tray.'),
       ),
       h('h4', null, 'Modes'),
-      h('ul', { class: 'small' }, h('li', null, h('b', null, 'League'), ': saved teams with their Star Player Points and advancement (11-a-side).'), h('li', null, h('b', null, 'Tournament'), ': Matched Play teams — Team Draft Budget and Skill Points by Tier, 11-a-side or Sevens; quick Sevens Tournament against the computer.'), h('li', null, h('b', null, 'Exhibition'), ': one-off matches without purchased skills, 11-a-side or Sevens, and the Tactical board (free set-up, fixed dice seed — Reset, Replay or New seed).'), h('li', null, h('b', null, 'Teaching'), ': Basic Tutorials and Block School.')),
+      h('ul', { class: 'small' }, h('li', null, h('b', null, 'League'), ': saved teams advance with Star Player Points in 11-a-side or random skill rolls in Sevens.'), h('li', null, h('b', null, 'Tournament'), ': Matched Play teams — Team Draft Budget and Skill Points by Tier, 11-a-side or Sevens; quick Sevens Tournament against the computer.'), h('li', null, h('b', null, 'Exhibition'), ': one-off matches without purchased skills, 11-a-side or Sevens, and the Tactical board (free set-up, fixed dice seed — Reset, Replay or New seed).'), h('li', null, h('b', null, 'Teaching'), ': Basic Tutorials and Block School.')),
       h('h4', null, 'Keyboard'),
       h(
         'ul',
@@ -231,7 +231,7 @@ function helpModal(app: App) {
         h('li', null, 'Backspace / Delete while planning or reviewing: takes back the last planning step — one click, including a whole automatic route, or one target — and, at the first step, cancels the plan (nothing was rolled).'),
         h('li', null, 'Backspace / Delete with nothing planned: offers to undo the last confirmed action as a whole (board, dice generator and log); press Backspace again (or Enter) to confirm.'),
         h('li', null, 'Delete / Backspace in a set-up, the position editor or the team builder: removes the selected player at once (set-up: back to the Reserves Box; editor and team builder: ⌘Z / Ctrl+Z or “↶ Undo” puts it back — no confirmation).'),
-        h('li', null, 'Space / Enter: Continue when optional dice pausing is enabled, or keep a failed roll without re-rolling · 1-3: pick a block die · Enter: execute the current plan directly · Escape: cancel · T: Tackle Zones · R: movement area.'),
+        h('li', null, 'Space: Continue when optional dice pausing is enabled, or keep a failed roll without re-rolling · 1-3: pick a block die · Enter: activate the focused button or execute the current plan · Escape: cancel · T: Tackle Zones · R: movement area.'),
       ),
       h('p', { class: 'small muted' }, 'Rules follow the supplied Third Season rulebook (FAQ Nov 2025 compilation). Every log line cites its page. Not implemented rules are labelled and disabled — see docs/RULES_COVERAGE.md.'),
     ],

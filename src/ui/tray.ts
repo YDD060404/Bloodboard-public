@@ -6,9 +6,9 @@
  * depend on have been shown.
  */
 import type { App } from './app';
-import { computerToAct, controlledElsewhere, isComputerTeam, remoteHeld } from './computer';
+import { controlledElsewhere, isComputerTeam, remoteHeld } from './computer';
 import { h, pct } from './dom';
-import { desperateControls, draftSkillControls, endTurnNow, squigRageButton, standUpButton } from './panels';
+import { desperateControls, draftSkillControls, endTurnNow, proneChompButton, renderMedicalChoices, squigRageButton, standUpButton } from './panels';
 import { matchStepBar } from './matchui';
 import { jumpControl } from './pitch';
 import { E, type DecisionRequest, type DiceRecord, type GameEvent, type GameState, type Player } from './engine-global';
@@ -70,9 +70,16 @@ function diceGroup(ev: GameEvent, roll: boolean): HTMLElement {
   );
 }
 
+function lastDecisionRoll(app: App): GameEvent | undefined {
+  const pb = app.st.playback;
+  const events = pb ? pb.events.slice(0, pb.shown) : app.game.pending?.events ?? [];
+  return [...events].reverse().find(e => e.dice?.length);
+}
+
 export function renderTray(app: App): HTMLElement {
   const pb = app.st.playback;
-  const wrap = h('div', { class: `tray ${app.playbackActive() ? 'active' : ''}`, 'aria-live': 'polite' });
+  const active = app.playbackActive();
+  const wrap = h('div', { id: 'match-tray', class: `tray ${active ? 'active' : ''}`, 'aria-live': 'polite' });
   const toggle = h(
     'label',
     { class: 'small check traytoggle', title: 'When on, the game stops after each roll until you press Continue.' },
@@ -108,18 +115,22 @@ export function renderTray(app: App): HTMLElement {
   toggle.classList.remove('traytoggle');
   // V4: the tray is the action bar next to the board — the plan being built (odds, Confirm), a
   // decision that is not about dice (buttons, or click a highlighted square), and End Turn.
-  const pend0 = app.game.pending?.request;
-  if (app.st.draft && !app.playbackActive() && !pend0) return renderPlanBar(app, wrap, toggles);
-  if (pend0 && !app.playbackActive() && !controlledElsewhere(app, pend0.team) && !trayDecision(app, pend0)) {
-    const lastDice = pb ? [...pb.events.slice(0, pb.shown)].reverse().find((e) => e.dice?.length) : undefined;
-    wrap.appendChild(h('div', { class: 'trayhead' }, h('span', { class: 'traytitle' }, 'Decision'), h('span', { class: 'small muted' }, `${app.game.teams[pend0.team].name} coach`), toggles));
+  const req = active ? null : app.game.pending?.request;
+  if (app.st.draft && !active && !req) return renderPlanBar(app, wrap, toggles);
+  const localReq = req && !controlledElsewhere(app, req.team) ? req : null;
+  const inline = localReq ? trayDecision(app, localReq) : null;
+  const total = pb?.events.filter(e => e.dice?.length).length ?? 0;
+  wrap.dataset.step = active ? 'roll' : localReq ? 'choice' : total ? 'resolved' : 'action';
+  if (localReq && (!inline || !total)) {
+    const lastDice = inline ? undefined : lastDecisionRoll(app);
+    wrap.appendChild(h('div', { class: 'trayhead' }, h('span', { class: 'traytitle' }, 'Decision'), h('span', { class: 'small muted' }, `${app.game.teams[localReq.team].name} coach`), toggles));
     const body = h('div', { class: 'traybody' });
     if (lastDice) body.appendChild(diceGroup(lastDice, false));
-    body.appendChild(genericDecision(app, pend0));
+    body.appendChild(inline ?? genericDecision(app, localReq));
     wrap.appendChild(body);
     return wrap;
   }
-  if (!pb || !pb.events.some((e) => e.dice?.length)) {
+  if (!pb || !total) {
     wrap.appendChild(h('div', { class: 'trayhead' }, h('span', { class: 'traytitle' }, 'Dice tray'), h('span', { class: 'small muted tray-intro' }, pb ? 'No dice were rolled for the last action.' : 'Every die rolled appears here when an action is confirmed. Planning never rolls dice.'), toggles));
     const idle = idleControls(app) ?? matchStepBar(app);
     if (idle) wrap.appendChild(idle);
@@ -128,15 +139,11 @@ export function renderTray(app: App): HTMLElement {
   const shownEvents = pb.events.slice(0, pb.shown);
   const rolled = shownEvents.filter((e) => e.dice?.length);
   const current = rolled[rolled.length - 1];
-  const active = app.playbackActive();
   const stageKey = `${pb.seq}:${rolled.length}`;
   const roll = !!current && !animated.has(stageKey);
   if (current) animated.add(stageKey);
-  const total = pb.events.filter((e) => e.dice?.length).length;
   // A new action shows the short version again.
   if (expandedFor !== pb.before) expanded = false;
-  const req = !active && app.game.pending ? app.game.pending.request : null;
-  const inline = req && !controlledElsewhere(app, req.team) ? trayDecision(app, req) : null;
   // Non-dice events revealed since the last roll (e.g. "moves to …", "Turnover").
   const lastRollIdx = current ? shownEvents.lastIndexOf(current) : -1;
   const after = shownEvents.slice(lastRollIdx + 1).filter((e) => e.type !== 'note' || e.text !== 'Dice rolled.');
@@ -173,14 +180,13 @@ export function renderTray(app: App): HTMLElement {
   }
   const ctl = h('div', { class: 'trayctl' });
   if (active) {
-    ctl.appendChild(h('button', { class: 'btn primary', id: 'tray-continue', onclick: () => app.advancePlayback() }, 'Continue ▶'));
+    ctl.appendChild(h('button', { class: 'btn primary', id: 'tray-continue', title: 'Space / Enter = Continue', 'aria-keyshortcuts': 'Space Enter', onclick: () => app.advancePlayback() }, 'Continue ▶'));
     ctl.appendChild(h('button', { class: 'btn ghost small', onclick: () => app.skipPlayback() }, 'Show the rest'));
     // V5.5: End Turn straight away — the remaining dice of this action are shown (and logged) at once, then the Turn
     // ends; no Continue presses first. Only when the action left the Turn going and no decision follows.
     const g = app.game;
     if (g.phase === 'play' && !g.pending && pb.by === 'human' && pb.before.turn.active === g.turn.active && !controlledElsewhere(app, g.turn.active) && app.st.view === 'play' && g.match?.pendingPhase?.type !== 'charge')
       ctl.appendChild(h('button', { class: 'btn small danger', id: 'tray-end-turn', title: 'Show the rest of the dice at once and end the Turn (no confirmation). Undo can take it back.', onclick: () => endTurnNow(app) }, `End Turn ${g.teams[g.turn.active].turn}`));
-    ctl.appendChild(h('span', { class: 'small muted' }, 'Space / Enter = Continue'));
   } else if (app.st.replayQueue.length) {
     ctl.appendChild(h('button', { class: 'btn primary', id: 'tray-replay-next', onclick: () => app.replayNext() }, `Replay next recorded action (${app.st.replayQueue.length} left) ▶`));
   } else if (req && !inline) {
@@ -225,8 +231,9 @@ function hungryLine(g: GameState, act: NonNullable<GameState['turn']['activation
 /** End Turn (and End activation) next to the board when it is the human coach's Turn and nothing is pending. */
 function idleControls(app: App): HTMLElement | null {
   const g = app.game;
-  if (g.phase !== 'play' || g.pending || app.playbackActive() || app.st.draft || computerToAct(app) || app.st.view !== 'play') return null;
-  if (g.match?.pendingPhase?.type === 'charge') return null;
+  if (g.phase !== 'play' || g.pending || app.playbackActive() || app.st.draft || controlledElsewhere(app, g.turn.active) || app.st.view !== 'play') return null;
+  const charge = g.match?.pendingPhase?.type === 'charge';
+  const chargeStep = charge ? matchStepBar(app) : null;
   const act = g.turn.activation;
   const actor = act ? E.findPlayer(g, act.playerId) : undefined;
   // The selected player's Actions, as in the side panel's player card (the pitch clicks still work too).
@@ -236,25 +243,31 @@ function idleControls(app: App): HTMLElement | null {
   const rage = mine ? squigRageButton(app, mine, 'tray-roll-squig-rage') : null;
   const opts = mine && !rage && (!mine.activated || acting) ? E.actionOptions(g, mine) : [];
   const shown = opts.filter((o) => o.enabled);
-  return h(
+  const chomp = mine && !charge && !rage ? proneChompButton(app, mine, 'tray-blitz-chomp') : null;
+  const chargeReason = charge ? opts.find(o => o.reason)?.reason : undefined;
+  const actions = h(
     'div',
     { class: 'trayidle' },
-    mine && (rage || shown.length)
+    mine && (rage || shown.length || chomp)
       ? h(
           'span',
           { class: 'trayactions', id: 'tray-actions' },
           h('span', { class: 'small muted' }, `${E.label(mine)}:`),
           rage,
           shown.map((o) => h('button', { class: 'btn small', 'data-action': o.action, title: `Plan a ${o.label}`, 'aria-label': `${o.label} with ${E.label(mine)}`, onclick: () => app.startDraft(o.action, o.action === 'special' && o.special ? { special: o.special } : {}) }, o.label)),
-          !rage && ((!acting && !mine.activated) || (acting && act?.awaitingDeclaration)) ? starRuleButton(app, mine) : null,
-          !acting && !mine.activated && mine.stance !== 'stunned' ? h('button', { class: 'btn small ghost', 'aria-label': `Forego the activation of ${E.label(mine)}`, title: 'Forego Activation (p.52): the player will not act this Turn.', onclick: () => app.runSimple({ kind: 'forgo', playerId: mine.id }) }, 'Forego') : null,
+          chomp,
+          !charge && !rage && ((!acting && !mine.activated) || (acting && act?.awaitingDeclaration)) ? starRuleButton(app, mine) : null,
+          !charge && !acting && !mine.activated && mine.stance !== 'stunned' ? h('button', { class: 'btn small ghost', 'aria-label': `Forego the activation of ${E.label(mine)}`, title: 'Forego Activation (p.52): the player will not act this Turn.', onclick: () => app.runSimple({ kind: 'forgo', playerId: mine.id }) }, 'Forego') : null,
         )
-      : h('span', { class: 'small muted' }, act && actor ? `${E.label(actor)} is still acting.` : 'Select a player on the pitch to plan an action.'),
+      : h('span', { class: 'small muted' }, chargeReason ?? (act && actor ? `${E.label(actor)} is still acting.` : 'Select a player on the pitch to plan an action.')),
     act ? hungryLine(g, act) : null,
     mine ? standUpButton(app, mine, 'tray-stand-up-now') : null,
     act ? h('button', { class: 'btn small', id: 'tray-end-activation', 'aria-label': 'End this activation (tray)', onclick: () => app.runSimple({ kind: 'endActivation' }) }, act.bloodlust === 'hungry' && actor ? (E.biteTargetAdjacent(g, actor) ? 'End activation (bite?)' : 'End activation (Turnover)') : 'End activation') : null,
-    h('button', { class: 'btn small danger', id: 'tray-end-turn', 'aria-label': `End Turn ${g.teams[g.turn.active].turn} (tray)`, title: 'Ends the Turn at once (no confirmation). Undo can take it back.', onclick: () => endTurnNow(app) }, `End Turn ${g.teams[g.turn.active].turn}`),
+    charge ? null : h('button', { class: 'btn small danger', id: 'tray-end-turn', 'aria-label': `End Turn ${g.teams[g.turn.active].turn} (tray)`, title: 'Ends the Turn at once (no confirmation). Undo can take it back.', onclick: () => endTurnNow(app) }, `End Turn ${g.teams[g.turn.active].turn}`),
   );
+  if (!chargeStep) return actions;
+  chargeStep.prepend(...Array.from(actions.childNodes));
+  return chargeStep;
 }
 
 /**
@@ -304,7 +317,7 @@ function renderPlanBar(app: App, wrap: HTMLElement, toggle: HTMLElement): HTMLEl
   }
   const body = h('div', { class: 'traybody planodds', id: 'tray-plan' });
   if (busy) body.appendChild(h('span', { class: 'small muted' }, 'Working out the exact odds…'));
-  else if (!plan) body.appendChild(h('span', { class: 'small muted' }, 'Build the plan on the pitch.'));
+  else if (!plan) body.appendChild(h('span', { class: 'small muted' }, 'Choose Details to calculate the odds.'));
   else if (!plan.ok) {
     body.appendChild(h('span', { class: 'small warn' }, plan.errors[0] ?? 'This plan cannot be carried out.'));
     // V5.5 Bloodlust (p.125): the hungry team-mate's activation has to end first, and that is a Turnover — one click
@@ -330,15 +343,15 @@ function renderPlanBar(app: App, wrap: HTMLElement, toggle: HTMLElement): HTMLEl
     }
   }
   wrap.appendChild(body);
-  const ok = !!plan?.ok && !busy;
+  const canReview = !busy && (!plan || plan.ok);
   wrap.appendChild(
     h(
       'div',
       { class: 'trayctl' },
-      h('button', { class: 'btn primary', id: 'tray-confirm', 'aria-label': 'Execute the plan (tray)', disabled: !ok, title: 'Execute this plan now (the dice are rolled)', onclick: () => app.confirmNow() }, 'Execute now'),
+      h('button', { class: 'btn primary', id: 'tray-confirm', 'aria-label': 'Execute the plan (tray)', disabled: !app.canConfirmDraft, title: 'Execute this plan now (the dice are rolled)', onclick: () => app.confirmNow() }, app.checksOnConfirm ? 'Check and execute' : 'Execute now'),
       st.stage === 'review'
         ? h('button', { class: 'btn small', id: 'tray-back', 'aria-label': 'Back to editing the plan (tray)', onclick: () => app.backToPlan() }, '← Edit plan')
-        : h('button', { class: 'btn small', id: 'tray-review', 'aria-label': 'Plan details (tray)', disabled: !ok, title: 'Every roll, modifier and outcome in the side panel', onclick: () => app.review() }, 'Details'),
+        : h('button', { class: 'btn small', id: 'tray-review', 'aria-label': 'Plan details (tray)', disabled: !canReview, title: 'Every roll, modifier and outcome in the side panel', onclick: () => app.review() }, 'Details'),
       h('button', { class: 'btn small ghost', id: 'tray-cancel', 'aria-label': 'Cancel the plan (tray)', onclick: () => app.cancelDraft() }, 'Cancel'),
       h('span', { class: 'small muted' }, 'Backspace = undo last step'),
     ),
@@ -355,7 +368,7 @@ function genericDecision(app: App, req: DecisionRequest): HTMLElement {
   return h(
     'div',
     { class: 'traydecision', id: 'tray-decision-generic' },
-    h('div', { class: 'trayq' }, h('b', null, req.prompt)),
+    h('div', { class: 'trayq' }, h('b', null, req.prompt), renderMedicalChoices(req)),
     h(
       'div',
       { class: 'trayrr' },
@@ -382,13 +395,11 @@ function rerollLabel(o: { id: string; label: string }, app: App, req: DecisionRe
 /**
  * Decisions that are about the dice just rolled are answered in the tray:
  * block dice are chosen by clicking the die; a re-roll is offered as a small
- * control next to the dice, and simply continuing (the primary button, Space
- * or Enter) keeps the result. The same options are listed in the side panel.
+ * control next to the dice. The same options are listed in the side panel.
  */
 export function trayDecision(app: App, req: DecisionRequest): HTMLElement | null {
   const pool = (req.context?.pool as string[] | undefined) ?? null;
-  const pbx = app.st.playback;
-  const lastRollEv = pbx ? [...pbx.events.slice(0, pbx.shown)].reverse().find((e) => e.dice?.length) : undefined;
+  const lastRollEv = lastDecisionRoll(app);
   // The dice of the decision, with the rolled event's own text next to them (tray = log = decision).
   const group = (dice: HTMLElement[]) => h('div', { class: 'traygroup' }, h('div', { class: 'traydice' }, dice), lastRollEv ? h('div', { class: 'traytext small muted' }, lastRollEv.text) : null);
   const faceEl = (f: string, extra: Record<string, unknown> = {}, cls = '') =>
@@ -427,7 +438,7 @@ export function trayDecision(app: App, req: DecisionRequest): HTMLElement | null
           const first = pro && !shown.has(f);
           if (first) shown.add(f);
           const die = pick
-            ? faceEl(f, { 'data-keep-face': f, title: `Keep the dice and use ${E.BLOCK_FACE_LABEL[f as keyof typeof E.BLOCK_FACE_LABEL]} (key ${i + 1})`, onclick: () => app.keepBlockDie(req, f) })
+            ? faceEl(f, { 'data-keep-face': f, 'data-keep-choice': `keep:${i}`, title: `Keep the dice and use ${E.BLOCK_FACE_LABEL[f as keyof typeof E.BLOCK_FACE_LABEL]} (key ${i + 1})`, onclick: () => app.keepBlockDie(req, f) })
             : faceEl(f, { disabled: true });
           return h('span', { class: 'diewrap' }, die, first ? h('button', { class: 'btn tiny reroll', 'data-opt': pro!.id, title: pro!.label, onclick: () => app.decide(req, pro!.id) }, '↻ Pro') : null);
         }),
@@ -441,13 +452,11 @@ export function trayDecision(app: App, req: DecisionRequest): HTMLElement | null
       ),
     );
   }
-  const natural = ctx.natural as number | undefined;
-  const target = ctx.target as number | undefined;
   return h(
     'div',
     { class: 'traydecision', id: 'tray-decision' },
     lastRollEv ? group((lastRollEv.dice ?? []).flatMap((rec) => rec.faces.map((_, i) => dieEl(rec, i, false)))) : null,
-    h('div', { class: 'trayq' }, h('b', null, 'Failed'), natural !== undefined && target !== undefined ? ` — rolled ${natural}, needed ${target}+. ` : ' — ', 'Re-roll it, or accept the result.'),
+    h('div', { class: 'trayq' }, h('b', null, req.prompt)),
     h(
       'div',
       { class: 'trayrr' },

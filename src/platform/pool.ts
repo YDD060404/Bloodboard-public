@@ -164,7 +164,7 @@ export class EnginePool {
     ws.pos = new Map();
     ws.spawnedAt = Date.now();
     w.onmessage = (m) => this.onMessage(ws, m);
-    w.onerror = (msg) => this.onError(ws, String(msg));
+    w.onerror = (msg) => { if (ws.w === w) this.onError(ws, String(msg)); };
   }
 
   private view(ws: WState): WorkerView {
@@ -323,7 +323,7 @@ export class EnginePool {
   }
 
   /** Drop everything queued for a request and mark its running jobs: their results are discarded when they end. */
-  cancelRequest(request: number): void {
+  cancelRequest(request: number, interruptRunning = false): void {
     for (let i = this.queue.length - 1; i >= 0; i--) {
       if (this.queue[i].meta.request === request) {
         const j = this.queue.splice(i, 1)[0];
@@ -331,7 +331,14 @@ export class EnginePool {
         j.resolve({ cancelled: true });
       }
     }
-    for (const ws of this.workers) if (ws.job && ws.job.meta.request === request) ws.job.cancelled = true;
+    for (const ws of this.workers) {
+      if (ws.job?.meta.request !== request) continue;
+      ws.job.cancelled = true;
+      if (interruptRunning) {
+        this.kill(ws);
+        this.finish(ws, { cancelled: true });
+      }
+    }
     this.sample();
     this.changed();
   }

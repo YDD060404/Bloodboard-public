@@ -16,10 +16,10 @@
  * match only the Treasury gold actually spent is taken from the saved team.
  */
 import { advancementValue } from './advancement';
-import { INDUCEMENTS, INDUCEMENT_BY_ID, inducementCost, MERCENARY } from './inducements';
+import { inducementFor, inducementsFor, inducementCost, MERCENARY } from './inducements';
 import { ROSTER_BY_ID, findPosition } from './rosters';
 import { STAR_BY_ID, STARS, starChoiceKey, starChoices, starPlaysFor, starsCost, starSupported, playsForText, STAR_MAX } from './stars';
-import { draftTemplate, playerFromRoster, playerFromStar, teamLeague, teamSpecialRules, type TeamDef, type TeamPlayerDef } from './teams';
+import { draftTemplate, SEVENS_DRAFT, teamBudget, teamCost, playerFromRoster, playerFromStar, teamLeague, teamSpecialRules, type TeamDef, type TeamPlayerDef } from './teams';
 
 export const LEAGUE_RULES = { tv: { page: 91, title: 'Team Value' }, journeymen: { page: 94, title: 'Take on Journeymen' }, inducements: { page: 94, title: 'Inducements (League Play)' } } as const;
 
@@ -31,7 +31,7 @@ export function playerValue(t: TeamDef, p: TeamPlayerDef): number {
   if (p.star) return 0; // Star Players are Inducements, not part of the Team Value
   const r = t.rosterId ? ROSTER_BY_ID[t.rosterId] : undefined;
   const base = findPosition(r, p.positionId)?.cost ?? 0;
-  return base + advancementValue(p);
+  return base + advancementValue(p) + (t.variant === 'sevens' ? p.sevensRaise ?? 0 : 0);
 }
 
 /** Team Value (p.91): players + Team Re-rolls + Sideline Staff (not Dedicated Fans or the Treasury). */
@@ -39,7 +39,7 @@ export function teamValue(t: TeamDef): number {
   const r = t.rosterId ? ROSTER_BY_ID[t.rosterId] : undefined;
   const T = draftTemplate(t);
   const players = t.players.filter((p) => !p.temporary).reduce((a, p) => a + playerValue(t, p), 0);
-  const rerolls = (r?.rerollCost ?? 0) * t.rerolls;
+  const rerolls = (t.variant === 'sevens' ? SEVENS_DRAFT.rerollCost : r?.rerollCost ?? 0) * t.rerolls;
   const staff = (t.apothecary ? T.apothecaryCost : 0) + t.assistantCoaches * T.assistantCost + t.cheerleaders * T.cheerleaderCost;
   return players + rerolls + staff;
 }
@@ -49,7 +49,7 @@ export function journeymenFor(t: TeamDef): TeamPlayerDef[] {
   const r = t.rosterId ? ROSTER_BY_ID[t.rosterId] : undefined;
   if (!r || t.kind !== 'league') return [];
   const able = t.players.filter((p) => !p.unavailable && !p.temporary).length;
-  const need = Math.max(0, 11 - able);
+  const need = Math.max(0, (t.variant === 'sevens' ? 7 : 11) - able);
   if (!need) return [];
   const pos = r.positions.find((x) => x.keywords.includes('Lineman') && x.qty === '0-16') ?? r.positions.find((x) => x.qty === '0-16');
   if (!pos) return [];
@@ -60,7 +60,7 @@ export function journeymenFor(t: TeamDef): TeamPlayerDef[] {
     while (used.has(n)) n++;
     used.add(n);
     const p = playerFromRoster(r, pos.id, n, `${t.id}-journeyman-${i + 1}`);
-    p.skills = [...p.skills.filter((k) => k.id !== 'loner'), { id: 'loner', value: 4 }];
+    p.skills = [...p.skills.filter((k) => k.id !== 'loner'), { id: 'loner', value: t.variant === 'sevens' ? 5 : 4 }];
     p.name = `Journeyman ${pos.name}`;
     p.temporary = true;
     p.journeyman = true;
@@ -90,7 +90,8 @@ export interface PreMatchFunds {
  */
 export function preMatchFunds(a: TeamDef, b: TeamDef, spentByHigher = 0): PreMatchFunds {
   const ctv = { A: currentTeamValue(a), B: currentTeamValue(b) };
-  const tre = { A: Math.max(0, a.treasury ?? 0), B: Math.max(0, b.treasury ?? 0) };
+  const treasury = (t: TeamDef) => Math.max(0, t.treasury ?? (t.variant === 'sevens' ? teamBudget(t) - teamCost(t).total : 0));
+  const tre = { A: treasury(a), B: treasury(b) };
   if (ctv.A === ctv.B) return { ctv, higher: null, funds: { A: { pettyCash: 0, treasuryMax: 0 }, B: { pettyCash: 0, treasuryMax: 0 } } };
   const higher: 'A' | 'B' = ctv.A > ctv.B ? 'A' : 'B';
   const lower: 'A' | 'B' = higher === 'A' ? 'B' : 'A';
@@ -111,11 +112,12 @@ export interface PreMatchPurchase {
 export function purchaseCost(t: TeamDef, buy: PreMatchPurchase): number {
   const r = t.rosterId ? ROSTER_BY_ID[t.rosterId] : undefined;
   const players = buy.stars.map((id) => ({ star: id }));
-  return inducementCost(buy.inducements, teamSpecialRules(t), r) + starsCost(players);
+  return inducementCost(buy.inducements, teamSpecialRules(t), r, t.variant) + starsCost(players);
 }
 
 /** Why Star Player `id` cannot be hired by this League team for the match, or null. */
 export function leagueStarReason(t: TeamDef, buy: PreMatchPurchase, id: string, available: number): string | null {
+  if (t.variant === 'sevens') return 'Star Players are not on the Sevens Inducement list (Spike! 22 p.14).';
   const st = STAR_BY_ID[id];
   if (!st) return 'Unknown Star Player.';
   if (!starSupported(id)) return `Their special rule "${st.rule.name}" is not implemented yet.`;
@@ -135,6 +137,7 @@ export function leagueStarReason(t: TeamDef, buy: PreMatchPurchase, id: string, 
 export function leagueStarOptions(t: TeamDef, buy: PreMatchPurchase, available: number): Array<{ id: string; name: string; cost: number; pair?: string; reason: string | null }> {
   const league = teamLeague(t);
   const rules = teamSpecialRules(t);
+  if (t.variant === 'sevens') return [];
   return STARS.filter((st) => starPlaysFor(st, league, rules)).map((st) => ({ id: st.id, name: st.name, cost: st.cost, pair: st.pair, reason: leagueStarReason(t, buy, st.id, available) }));
 }
 
@@ -142,7 +145,7 @@ export function leagueStarOptions(t: TeamDef, buy: PreMatchPurchase, available: 
 export function leagueInducementOptions(t: TeamDef, buy: PreMatchPurchase): Array<{ id: string; name: string; cost: number; max: number; have: number; reason: string | null }> {
   const r = t.rosterId ? ROSTER_BY_ID[t.rosterId] : undefined;
   const rules = teamSpecialRules(t);
-  return INDUCEMENTS.map((d) => ({ id: d.id, name: d.name, cost: d.cost(rules, r), max: d.max(rules), have: buy.inducements[d.id] ?? 0, reason: d.unavailable(rules, r) }));
+  return inducementsFor(t.variant).map((d) => ({ id: d.id, name: d.name, cost: d.cost(rules, r), max: d.max(rules), have: buy.inducements[d.id] ?? 0, reason: d.unavailable(rules, r) }));
 }
 
 /**
@@ -152,6 +155,7 @@ export function leagueInducementOptions(t: TeamDef, buy: PreMatchPurchase): Arra
  */
 export function leagueMatchTeam(t: TeamDef, buy: PreMatchPurchase, funds: { pettyCash: number; treasuryMax: number }, ctv: number): { ok: true; team: TeamDef; treasurySpent: number } | { ok: false; errors: string[] } {
   const errors: string[] = [];
+  if (t.sevensLeague?.pending || t.sevensLeague?.redraft) return { ok: false, errors: ['Finish post-game progression or re-drafting before starting a new match.'] };
   const cost = purchaseCost(t, buy);
   const treasurySpent = Math.max(0, cost - funds.pettyCash);
   if (treasurySpent > funds.treasuryMax) errors.push(`The purchases cost ${cost.toLocaleString('en-GB')} gp: more than the ${funds.pettyCash.toLocaleString('en-GB')} gp Petty Cash${funds.treasuryMax ? ` + ${funds.treasuryMax.toLocaleString('en-GB')} gp of Treasury` : ''} (p.94).`);
@@ -159,14 +163,15 @@ export function leagueMatchTeam(t: TeamDef, buy: PreMatchPurchase, funds: { pett
   const r = t.rosterId ? ROSTER_BY_ID[t.rosterId] : undefined;
   for (const [id, k] of Object.entries(buy.inducements)) {
     if (!k) continue;
-    const d = INDUCEMENT_BY_ID[id];
+    const d = inducementFor(id, t.variant);
     if (!d) errors.push(`Unknown Inducement "${id}".`);
     else if (d.unavailable(rules, r)) errors.push(`${d.name}: ${d.unavailable(rules, r)} (p.${d.page}).`);
     else if (k > d.max(rules)) errors.push(`${k} × ${d.name}: at most ${d.max(rules)} (p.${d.page}).`);
   }
   for (const id of buy.stars) {
     const st = STAR_BY_ID[id];
-    if (!st) errors.push(`Unknown Star Player "${id}".`);
+    if (t.variant === 'sevens') errors.push('Star Players are not on the Sevens Inducement list (Spike! 22 p.14).');
+    else if (!st) errors.push(`Unknown Star Player "${id}".`);
     else if (st.pair && !buy.stars.includes(st.pair)) errors.push(`${st.name} must be hired together with ${STAR_BY_ID[st.pair]?.name ?? st.pair} (p.${st.page}).`);
     else if (!starPlaysFor(st, teamLeague(t), rules)) errors.push(`${st.name} plays for ${playsForText(st)} — not for this team.`);
   }

@@ -386,16 +386,16 @@ textarea {
 /* ---------------- main ---------------- */
 .main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(330px, 27vw, 460px);
+  grid-template-columns: minmax(0, 1fr) clamp(220px, 23vw, 330px);
   min-height: 0;
 }
 .pitchwrap {
-  background: radial-gradient(ellipse at 50% 46%, #2a2021 0, var(--bg) 76%);
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 10px 12px 6px;
-  gap: 6px;
+  padding: 7px 8px 4px;
+  gap: 4px;
+  background: radial-gradient(ellipse at 50% 46%, #2a2021 0, var(--bg) 76%);
 }
 .pitchhost {
   flex: 1;
@@ -1167,6 +1167,15 @@ details.assume li {
 .decision .prompt {
   font-size: 13.5px;
 }
+.medical-choices {
+  margin: 0.35em 0;
+  padding-inline-start: 1.4em;
+  font-weight: normal;
+}
+.medical-choices [aria-current="step"] {
+  font-weight: bold;
+}
+
 .options {
   display: flex;
   flex-direction: column;
@@ -1463,9 +1472,6 @@ input.num.wide {
 }
 
 @media (max-width: 1100px) {
-  .main {
-    grid-template-columns: minmax(0, 1fr) 360px;
-  }
   .menu .btn.small {
     padding: 3px 7px;
   }
@@ -2637,12 +2643,13 @@ table.starTable tr.muted td {
   row-gap: 2px;
 }
 .traybody {
-  flex: 1 1 560px;
-  min-width: min(100%, 520px);
+  flex: 1 1 440px;
+  min-width: min(100%, 340px);
   flex-wrap: wrap;
   gap: 6px 12px;
   min-height: 44px;
 }
+.tray.active .traybody { flex-basis: 330px; }
 .trayctl,
 .tray > .trayidle {
   flex: 0 1 auto;
@@ -2964,76 +2971,85 @@ body.dropping::after { content: 'Drop a match history, saved match or AI file to
 /* Portrait defaults to readable squares, rather than shrinking a full-length
    pitch into a short window. Overview remains an explicit user choice. */
 .pitchtools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
+.pitchtools:empty { display: none; }
 #pitch-zoom-value { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
 .pitchhost.pitch-scroll { display: block; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .pitchhost.pitch-scroll > .pitch { display: block; max-width: none; max-height: none; margin: 0 auto; }
 .pitchtools .pitch-scroll-hint { font-size: 12px; }
 
-/* Shared read-only player inspection and both dugouts remain beside the pitch.
-   Wide windows get a separate middle rail in either orientation; smaller windows keep
-   the readable pitch and combine information with the action sidebar. */
+/* Use one scrollable rail for player information and match controls. */
 .board-rail { min-height: 0; overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); }
 .board-rail > .side { border-left: 0; overflow: visible; }
-.sideline { padding: 10px; min-height: 0; }
-.inspectionhost { margin-bottom: 10px; }
+.board-rail .side-inner { padding: 8px; gap: 8px; }
+.sideline { padding: 8px 8px 0; min-height: 0; }
+.inspectionhost { max-height: min(32vh, 260px); overflow-y: auto; }
+.inspection.empty h3 { margin-bottom: 0; }
+.inspection.empty p { margin: 4px 0 0; }
 .inspection .inspection-mode { margin-bottom: 7px; color: var(--muted); font-size: 11px; }
 .inspection .pc-name { font-weight: 650; margin: 0 0 7px; }
 .inspection .pc-pos { overflow-wrap: anywhere; }
 .inspection .pc-head { align-items: flex-start; }
 .inspection .stats { gap: 4px; }
 .inspection .stat { padding: 5px 2px; }
-/* Two tabletop dugouts occupy the board margins. */
-.pitcharena { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-columns: 100px minmax(0, 1fr) 100px; grid-template-rows: minmax(0, 1fr); gap: 5px; }
-.pitcharena > .pitchhost { grid-row: 1; grid-column: 2; min-width: 0; }
-.pitch-dugout { min-width: 0; min-height: 0; }
-.dugout-a { grid-row: 1; grid-column: 1; }
-.dugout-b { grid-row: 1; grid-column: 3; }
-.dugout-team { height: 100%; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid #75604a; border-top: 3px solid var(--team-color); border-radius: 7px; background: linear-gradient(110deg, #332c24, #25221f); box-shadow: inset 0 0 0 2px #141719, 0 2px 7px #0004; }
-.dugout-title { display: flex; align-items: center; justify-content: space-between; gap: 5px; padding: 3px 7px; color: #eee4cd; font-size: 11px; min-height: 21px; }
+/* Keep the playing area clear while all off-pitch players remain available in the rail. */
+.dugouts { display: grid; gap: 6px; padding: 8px 8px 0; }
+.dugout-team {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--team-color);
+  border-radius: 8px;
+  background: var(--card);
+}
+.dugout-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 7px;
+  padding: 5px 7px;
+  font-size: 12px;
+}
 .dugout-title > b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.dugout-title > span { white-space: nowrap; font-size: 10px; }
-.dugout-list { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr 1.4fr; }
-.dugout-group { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 3px 6px; border-right: 1px solid #887253; background: #633b372b; }
-.dugout-group.reserves { margin: 0; }
-.dugout-group:last-child { border-right: 0; background: #55705220; }
-.dugout-group[data-box="ko"] { background: #b88a3524; }
-.dugout-group-head { display: flex; align-items: center; justify-content: space-between; gap: 3px; font-size: 10px; color: #dfd0b5; margin-bottom: 2px; }
-.dugout-group-head b { color: #fff0ce; }
-.dugout-players { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px; padding: 1px 2px; }
-.dugout-player { flex: 0 0 34px; width: 34px; height: 34px; border: 2px solid #b5c0c8; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 1px; color: var(--team-accent); background: var(--team-color); line-height: 1; box-shadow: 0 2px 3px #0006; cursor: pointer; }
-.dugout-player .player-number { font-size: 13px; font-weight: 800; }
-.dugout-player .player-position { font-size: 8px; font-weight: 650; margin-top: 2px; }
-.dugout-player.on, .dugout-player:hover, .dugout-player:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+.dugout-title > span { white-space: nowrap; color: var(--muted); font-size: 11px; }
+.dugout-list { display: flex; flex-wrap: wrap; border-top: 1px solid var(--line); }
+.dugout-group { flex: 1 0 auto; padding: 4px 7px; min-width: 0; }
+.dugout-group.occupied {
+  flex-basis: 100%;
+  display: grid;
+  align-items: start;
+  grid-template-columns: 67px minmax(0, 1fr);
+  gap: 4px;
+  border-top: 1px solid var(--line);
+}
+.dugout-group.occupied:first-child { border-top: 0; }
+.dugout-group-head { display: flex; align-items: baseline; gap: 5px; font-size: 10.5px; color: var(--muted); }
+.dugout-group-head b { color: var(--text); }
+.dugout-group.occupied .dugout-group-head { padding-block: 5px; }
+.dugout-players { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px; }
+.dugout-player {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  border: 2px solid #b5c0c8;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 1px;
+  color: var(--team-accent);
+  background: var(--team-color);
+  line-height: 1;
+  cursor: pointer;
+}
+.dugout-player .player-number { font-size: 12px; font-weight: 800; }
+.dugout-player .player-position { font-size: 8px; font-weight: 650; margin-top: 1px; }
+.dugout-player.on, .dugout-player:hover, .dugout-player:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .dugout-player.unavailable { opacity: .5; border-style: dashed; }
 .dugout-player.draggable { cursor: grab; }
-.dugout-empty { color: #998e7c; font-size: 13px; }
-.dugout-sent-off { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; font-size: 10px; padding: 0 3px; max-width: 45%; background: #331e25; overflow-x: auto; }
-.dugout-sent-off .dugout-player { width: 20px; height: 20px; flex-basis: 20px; }
-.dugout-sent-off .player-position { display: none; }
-.pitcharena .dugout-title { flex-direction: column; align-items: stretch; padding: 5px; }
-.pitcharena .dugout-title > b { white-space: normal; }
-.pitcharena .dugout-list { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr 1fr 1.4fr; }
-.pitcharena .dugout-group { border-right: 0; border-bottom: 1px solid #887253; padding: 6px 5px; }
-.pitcharena .dugout-group:last-child { border-bottom: 0; }
-.pitcharena .dugout-sent-off { max-width: none; flex-wrap: wrap; max-height: 64px; overflow-y: auto; }
-@media (max-width: 950px) {
-  .pitcharena { grid-template-columns: 78px minmax(0, 1fr) 78px; }
-  .dugout-title > span { font-size: 9px; }
-}
-@media (min-width: 1350px) {
-  .main { grid-template-columns: minmax(0, 1fr) 250px 350px; }
-  .main > .board-rail { display: contents; }
-  .main .sideline { overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); }
-  .main .side { overflow-y: auto; border-left: 1px solid var(--line); }
-}
-@media (max-width: 800px) {
-  .main { grid-template-columns: minmax(0, 1fr) 270px; }
-  .sideline { padding: 7px; }
-}
-
-/* Inspecting a bench chip must not move that chip out from under the pointer. */
-.inspectionhost { height: 240px; overflow-y: auto; flex-shrink: 0; }
-.inspectionhost > .card { min-height: 100%; }
 
 .board-rail .field, .side .field { min-width: 0; }
 .side .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -3253,19 +3269,114 @@ button[data-action="special"] { --action-position: 0.0% 100%; }
   .pitchwrap .legend { grid-row: 3; grid-column: 2; }
   .phone-panes button { min-height: 37px; }
 }
+/* The existing scoreboard is the single source of clock controls and details. */
+.score-display { position: relative; min-width: 0; }
+.score-display .score-strip { display: none; }
+.score-display .score-strip-reader, .score-display .sb-reroll-count {
+  position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap;
+}
 
+@media (pointer: coarse) and (orientation: landscape) and (max-width: 960px), (orientation: landscape) and (max-width: 700px) {
+  .score-display .score-strip {
+    width: 100%; min-width: 0; min-height: 40px; padding: 2px 5px;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto 11px;
+    align-items: center; gap: 5px; color: var(--text); font: inherit; text-align: left;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 4px; cursor: pointer;
+  }
+  .score-display .score-strip:focus-visible { outline: 2px solid var(--accent2); outline-offset: -2px; }
+  .score-display .score-strip-team {
+    display: flex; align-items: center; min-width: 0; gap: 4px; padding: 3px 2px;
+    border-bottom: 2px solid transparent; font-size: 12px; font-weight: 700;
+  }
+  .score-display .score-strip-team.active { border-bottom-color: var(--c); color: var(--accent2); }
+  .score-display .score-strip-team .sb-swatch { width: 7px; height: 7px; flex: none; }
+  .score-display .score-strip-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .score-display .score-strip-arrow { font-size: 10px; flex: none; }
+  .score-display .score-strip-score { color: var(--accent2); font: 800 17px var(--mono); white-space: nowrap; }
+  .score-display .score-strip-phase {
+    max-width: min(44vw, 215px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    font-size: 11px; color: var(--muted);
+  }
+  .score-display .score-strip-phase.live, .score-display .score-strip-phase.gold { color: var(--text); }
+  .score-display .score-strip-chevron { text-align: center; color: var(--accent2); font: 700 18px/1 sans-serif; transform: rotate(90deg); }
+  .score-display[data-expanded=true] .score-strip-chevron { transform: rotate(-90deg); }
+  .score-display[data-expanded=false] #score-details { display: none; }
+  .score-display #score-details {
+    position: absolute; z-index: 15; top: 100%; left: 0;
+    box-sizing: border-box; width: min(610px, calc(100vw - 12px)); max-height: calc(100vh - 50px); max-height: calc(100dvh - 50px);
+    padding: 8px; gap: 6px 8px; overflow: auto; overscroll-behavior: contain;
+    border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 7px 16px #110e11b3;
+  }
+  .score-display #score-details .sb-team-name,
+  .score-display #score-details .sb-midrow > .pill,
+  .score-display #score-details .sb-weather > span:first-child { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+  .score-display #score-details .sb-meta .rr:not(.leader), .score-display #score-details .sb-reroll-fallback { display: none; }
+  .score-display #score-details .sb-reroll-count {
+    position: static; width: auto; height: auto; clip-path: none; overflow: visible;
+    font-variant-numeric: tabular-nums; margin-inline-end: 3px;
+  }
+  .score-display #score-details .sb-pause { min-width: 36px; min-height: 36px; }
+}
 
-/* Keep the benches in the sideline pane while the entire pitch width is available to touch. */
-@media (max-width: 700px), (pointer: coarse) and (max-width: 960px) {
-  .pitchwrap > .pitcharena { display: none; }
-  .boardscreen[data-mobile-pane="rail"] .main > .board-rail { display: block; border-left: 0; }
-  .boardscreen .board-rail .inspectionhost { height: auto; }
-  .boardscreen .board-rail > :is(.side, .sideline) { overflow: visible; }
-  .phone-dugouts { display: grid; gap: 8px; padding: 8px; }
-  .phone-dugouts .dugout-team { height: auto; }
-  .phone-dugouts .dugout-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .phone-dugouts .dugout-group-head { flex-wrap: wrap; }
-  .phone-dugouts .dugout-players { overflow: visible; }
-  .phone-dugouts .dugout-player { flex-basis: 44px; min-width: 44px; min-height: 44px; }
-  .phone-dugouts .dugout-sent-off { max-width: 50%; }
+.pane-abbr { display: none; }
+@media (pointer: coarse) and (orientation: landscape) and (max-width: 960px), (orientation: landscape) and (max-width: 700px) {
+  .layout.on-board { position: relative; grid-template-rows: minmax(0, 1fr); }
+  .on-board .boardscreen, .on-board .boardscreen.log-collapsed {
+    grid-row: 1; grid-column: 1;
+    grid-template: 'score tabs' 40px 'play play' minmax(0, 1fr) / minmax(0, 1fr) auto;
+  }
+  .on-board > .topbar {
+    position: absolute; top: env(safe-area-inset-top); right: env(safe-area-inset-right);
+    width: 47px; min-height: 40px; padding: 0 2px; justify-content: flex-end;
+  }
+  .on-board > .topbar:not(.phone-menu-open) > :is(.brand, #broadboard-language-toggle) { display: none; }
+  .on-board > .topbar.phone-menu-open { left: env(safe-area-inset-left); width: auto; padding: 0 6px; }
+  .on-board .topbar .phone-menu-toggle { width: 44px; min-height: 38px; padding: 0; }
+  .on-board .phone-panes {
+    display: flex; align-items: stretch; margin-inline-end: 47px;
+    border: 0; border-bottom: 1px solid var(--line); gap: 0; background: var(--panel);
+  }
+  .on-board .phone-panes button {
+    min-width: 40px; min-height: 38px; font-size: 12px; font-weight: 600;
+    padding: 0 5px; border: 0; border-bottom: 2px solid transparent;
+  }
+  .on-board .phone-panes button[aria-pressed=true] { border-bottom-color: var(--accent); }
+  .on-board .phone-panes .ui-icon, .on-board [data-pane=log] .pane-label { display: none; }
+  .on-board .pane-abbr { display: inline; }
+  .field-view-options { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 5px; }
+  .field-view-options .legend { max-height: none; text-align: left; }
+  .field-view-options .legend-toggle { min-height: 38px; }
+  .on-board .pitchwrap {
+    position: relative; display: grid; grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto; gap: 0; padding: 0;
+  }
+  .on-board .pitchwrap .pitchhost { grid-column: 1; grid-row: 1; }
+  .on-board .pitchwrap .trayhost:not(:empty) {
+    grid-row: 2; grid-column: 1; display: grid; grid-template-columns: minmax(0, 1fr) 42px;
+    align-items: start; gap: 4px; max-height: min(40dvh, 140px); overflow: auto; padding: 2px 3px;
+    background: var(--panel); border-top: 1px solid var(--line);
+  }
+  .on-board .trayhost .tray-options { min-height: 40px; padding: 2px; position: sticky; top: 0; font-weight: 750; }
+  .on-board .pitchwrap .trayhost.all-tray-controls {
+    position: absolute; z-index: 5; bottom: 0; inset-inline: 0; max-height: 80%; grid-area: auto;
+    background: var(--panel2); box-shadow: 0 -5px 18px #16131680;
+  }
+  .on-board .trayhost:not(.all-tray-controls) .tray { border: none; background: transparent; box-shadow: none; padding: 0; gap: 2px 6px; min-height: 40px; }
+  .trayhost:not(.all-tray-controls) .trayhead, .trayhost:not(.all-tray-controls) .trayearlier,
+  .trayhost:not(.all-tray-controls) .trayall, .trayhost:not(.all-tray-controls) .trayafter { display: none; }
+  .trayhost:not(.all-tray-controls) .tray[data-step=resolved]:has(> .trayctl:not(:empty)) > .traybody { display: none; }
+  .trayhost:not(.all-tray-controls) .tray[data-step=roll] { flex-wrap: nowrap; }
+  .trayhost:not(.all-tray-controls) .tray[data-step=roll] > .traybody { display: flex; flex: 1 1 auto; min-height: 38px; }
+  .trayhost:not(.all-tray-controls) .tray[data-step=roll] .traygroup { flex-wrap: nowrap; gap: 7px; }
+  .trayhost:not(.all-tray-controls) .tray[data-step=roll] .traytext { flex: 1; min-width: 0; -webkit-line-clamp: 2; font-size: 12px; }
+  .trayhost:not(.all-tray-controls) .tray[data-step=roll] .trayctl { flex: 0 0 auto; }
+  .trayhost:not(.all-tray-controls) .tray[data-step=roll] .trayctl > :not(.primary) { display: none; }
+  .trayhost:not(.all-tray-controls) .trayidle, .trayhost:not(.all-tray-controls) .trayctl { flex-wrap: wrap; gap: 4px; margin: 0; }
+  .trayhost:not(.all-tray-controls) .tray .traydice { padding-block: 0; gap: 3px; }
+  .trayhost:not(.all-tray-controls) .tray .die:not(button) { width: 32px; height: 32px; }
+  .trayhost:not(.all-tray-controls) .tray .die .pips { transform: scale(.78); transform-origin: center; }
+  .trayhost:not(.all-tray-controls) .planbar .planodds { flex: 1 1 150px; min-height: 38px; }
+  .trayhost:not(.all-tray-controls) .planbar .planodds > :not(:first-child) { display: none; }
+  .trayhost:not(.all-tray-controls) .planbar .trayctl { flex: 0 1 auto; }
+  .on-board .toasthost { bottom: calc(48px + env(safe-area-inset-bottom)); }
 }

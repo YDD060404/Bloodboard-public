@@ -7,9 +7,10 @@ import { d6Success } from './dice';
 import { goDown, trapdoorCheck } from './injury';
 import { plainD6, rollTest, type TestResult } from './roll';
 import { R } from './rules';
-import { canUse, faq2026, ffbParity, hasBall, hasSkill, hasTackleZone, heldInPlace, isOpen, label, markersOf, other, pitchPlayers, playerAt } from './state';
+import { ballHolder, canUse, faq2026, ffbParity, hasBall, hasSkill, hasTackleZone, heldInPlace, isOpen, label, markersOf, other, pitchPlayers, playerAt } from './state';
 import { bounce } from './ball';
-import type { Activation, Coord, DecisionRequest, PathStep, Player } from './types';
+import { canScoreWithoutDice } from './turn';
+import type { Activation, Coord, DecisionRequest, GameState, PathStep, Player } from './types';
 import { askStar, spendStar, starReady } from './stars';
 
 export function maxRushes(p: Player): number {
@@ -110,6 +111,24 @@ export interface StepOptions {
   leaveBall?: boolean;
 }
 
+/** Execute the submitted route, stopping at the actual position if an avoided fall changes it. */
+export function movePath(ctx: Ctx, p: Player, act: Activation, path: PathStep[], opts: StepOptions & { noPickupOnLast?: boolean } = {}): void {
+  let leaveBall = opts.leaveBall;
+  for (let i = 0; i < path.length; i++) {
+    const moved = moveStep(ctx, p, act, path[i], {
+      ...opts,
+      leaveBall,
+      noPickup: opts.noPickup || (opts.noPickupOnLast && i === path.length - 1),
+    });
+    if (moved) {
+      leaveBall = false;
+    } else {
+      const next = path[i + 1];
+      if (!next || stepTargetReason(ctx.s, p, next)) throw new ActionStop('movement path changed');
+    }
+  }
+}
+
 function leaveBallBehind(ctx: Ctx, p: Player): void {
   if (!p.pos || !hasBall(ctx.s, p)) return;
   ctx.s.ball = { kind: 'ground', pos: { ...p.pos } };
@@ -125,17 +144,18 @@ function chooseOne(ctx: Ctx, list: Player[], type: 'tentacles' | 'shadowing' | '
   return list.find((q) => q.id === choice) ?? null;
 }
 
-function offerDivingTackle(ctx: Ctx, p: Player, candidates: Player[], from: Coord, result: TestResult, action: string): Player | null {
+function offerDivingTackle(ctx: Ctx, p: Player, candidates: Player[], from: Coord, result: TestResult, action: string, boundingLeap = false): Player | null {
   // A natural 1 on a Jump leaves the player in their original square (p.56).
   if (!candidates.length || result.outcome === 'F1') return null;
   const causesFailure = result.success && result.lateOutcome === 'F';
   if (!causesFailure && !ffbParity(ctx.s, 4)) return null;
   const rule = { page: 127, title: 'Diving Tackle' };
   const description = !result.success ? `failed the ${action}` : action === 'Dodge' ? 'dodged successfully' : `landed the ${action}`;
-  const prompt = `${label(p)} ${description} (rolled ${result.natural}). Use Diving Tackle (−2, the tackler is Placed Prone in ${fmt(from)})?`;
+  const modifier = boundingLeap ? 'Bounding Leap ignores the −2' : '−2';
+  const prompt = `${label(p)} ${description} (rolled ${result.natural}). Use Diving Tackle (${modifier}, the tackler is Placed Prone in ${fmt(from)})?`;
   const diver = chooseOne(ctx, candidates, 'divingTackle', prompt, rule, true, causesFailure ? undefined : { affectsOutcome: false });
   if (diver) {
-    const effect = causesFailure ? `turns the ${action} into a failure` : `applied to the ${action}`;
+    const effect = boundingLeap ? 'ignored by Bounding Leap' : causesFailure ? `turns the ${action} into a failure` : `applied to the ${action}`;
     ctx.emit('roll', `Diving Tackle by ${label(diver)}: −2 ${effect}.`, rule);
   }
   return diver;
@@ -146,9 +166,25 @@ function offerDivingTackle(ctx: Ctx, p: Player, candidates: Player[], from: Coor
  * Jump or Leap. Resolved before the Agility Test. Returns true if held.
  */
 function tentacles(ctx: Ctx, p: Player, from: Coord): boolean {
+  const rule = { page: 137, title: 'Tentacles' };
   const ts = markersOf(ctx.s, from, p.team).filter((q) => canUse(q, 'tentacles'));
-  const t = chooseOne(ctx, ts, 'tentacles', `${label(p)} is trying to leave ${fmt(from)}. Use Tentacles to hold them in place?`, { page: 137, title: 'Tentacles' }, true);
+  const t = chooseOne(ctx, ts, 'tentacles', `${label(p)} is trying to leave ${fmt(from)}. Use Tentacles to hold them in place?`, rule, true);
   if (!t) return false;
+  if (ffbParity(ctx.s, 11) && ctx.s.phase === 'play' && t.team === ctx.s.turn.active) {
+    const held = rollTest(ctx, {
+      kind: 'tentacles',
+      player: t,
+      label: `Tentacles (${label(t)}) against ${label(p)}`,
+      target: 6,
+      mods: [{ label: `Strength ${t.st} − ${p.st}`, value: t.st - p.st }],
+      rule,
+      teamReroll: true,
+      proAllowed: false,
+      onFail: 'no effect',
+    }).success;
+    if (held) ctx.emit('status', `${label(p)} is held by Tentacles and cannot continue moving.`, rule);
+    return held;
+  }
   const r = ctx.roll({
     dice: [6],
     interpret: ([n]) => (n === 6 || (n !== 1 && n + t.st - p.st >= 6) ? 'held' : 'free'),
@@ -158,26 +194,30 @@ function tentacles(ctx: Ctx, p: Player, from: Coord): boolean {
     prefer: (v) => v === 'free',
   });
   const n = r.faces[0];
-  ctx.emit('roll', `Tentacles (${label(t)}): rolled ${n} +${t.st} ST −${p.st} ST = ${n + t.st - p.st}; needs 6+ — ${r.value === 'held' ? `${label(p)} is held and the activation ends` : 'no effect'}.`, { page: 137, title: 'Tentacles' });
+  ctx.emit('roll', `Tentacles (${label(t)}): rolled ${n} +${t.st} ST −${p.st} ST = ${n + t.st - p.st}; needs 6+ — ${r.value === 'held' ? `${label(p)} is held and the activation ends` : 'no effect'}.`, rule);
   return r.value === 'held';
 }
 
-/** Moves `p` one path step (p.54-58). Throws ActionStop when the activation must end. */
-export function moveStep(ctx: Ctx, p: Player, act: Activation, step: PathStep, opts: StepOptions = {}): void {
-  const s = ctx.s;
+function stepTargetReason(s: GameState, p: Player, step: PathStep): string | null {
   const from = p.pos as Coord;
   const to = step.to;
-  if (!inBounds(to)) throw new IllegalAction('Players can never voluntarily move off the pitch.');
-  if (playerAt(s, to)) throw new IllegalAction(`${fmt(to)} is occupied.`);
+  if (!inBounds(to)) return 'Players can never voluntarily move off the pitch.';
+  if (playerAt(s, to)) return `${fmt(to)} is occupied.`;
   const held = heldInPlace(s, p);
-  if (held) throw new IllegalAction(held);
+  if (held) return held;
+  if (step.kind === 'step') return adjacent(from, to) ? null : `${fmt(to)} is not adjacent to ${fmt(from)}.`;
+  if (dist(from, to) !== 2) return 'A Jump/Leap must land two squares away.';
+  return jumpedSquare(s, p, from, to, step.kind) ? null : `No valid square to ${step.kind} over between ${fmt(from)} and ${fmt(to)}.`;
+}
+
+/** False means Steady Footing prevented a fall in the square the player was trying to leave. */
+function moveStep(ctx: Ctx, p: Player, act: Activation, step: PathStep, opts: StepOptions): boolean {
+  const s = ctx.s;
+  const reason = stepTargetReason(s, p, step);
+  if (reason) throw new IllegalAction(reason);
+  const from = p.pos as Coord;
+  const to = step.to;
   const isJump = step.kind !== 'step';
-  if (!isJump && !adjacent(from, to)) throw new IllegalAction(`${fmt(to)} is not adjacent to ${fmt(from)}.`);
-  if (isJump) {
-    if (dist(from, to) !== 2) throw new IllegalAction('A Jump/Leap must land two squares away.');
-    const mid = jumpedSquare(s, p, from, to, step.kind);
-    if (!mid) throw new IllegalAction(`No valid square to ${step.kind} over between ${fmt(from)} and ${fmt(to)}.`);
-  }
   const cost = isJump ? 2 : 1;
   // Rowana Forestfoot's Bounding Leap (p.207): once per game, declared before any dice for the Leap are rolled —
   // no negative modifiers to its Agility Test, and she may re-roll it.
@@ -193,10 +233,11 @@ export function moveStep(ctx: Ctx, p: Player, act: Activation, step: PathStep, o
 
   const markersFrom = markersOf(s, from, p.team);
   const leaving = markersFrom.length > 0;
+  const incorporeal = !!act.starFlags?.includes('incorporeal');
   const displacementMarkers = opts.reactionPasserId ? markersFrom.filter((q) => q.id !== opts.reactionPasserId) : markersFrom;
   const failedMove = ffbParity(s, 6) && opts.reactionMove ? 'falls over (ends the reaction moves)' : 'falls over — Turnover';
 
-  if (leaving && tentacles(ctx, p, from)) {
+  if (leaving && (isJump || !incorporeal || !ffbParity(s, 12)) && tentacles(ctx, p, from)) {
     act.over = true;
     throw new ActionStop('held');
   }
@@ -212,7 +253,6 @@ export function moveStep(ctx: Ctx, p: Player, act: Activation, step: PathStep, o
     p.pos = { ...to };
     ctx.emit('move', `${label(p)} moves ${fmt(from)} → ${fmt(to)}.`, R.move, { playerId: p.id, from, to });
     // Gretchen Wächter's Incorporeal (p.200): no Dodge rolls for the rest of her activation (nor Diving Tackle on them).
-    const incorporeal = !!act.starFlags?.includes('incorporeal');
     if (leaving && incorporeal) ctx.emit('note', `${label(p)} leaves ${fmt(from)} without a Dodge roll (Incorporeal).`, { page: 200, title: 'Gretchen Wächter: Incorporeal' });
     if (leaving && !incorporeal) {
       const markersTo = markersOf(s, to, p.team).filter((q) => !hasSkill(q, 'titchy'));
@@ -254,7 +294,13 @@ export function moveStep(ctx: Ctx, p: Player, act: Activation, step: PathStep, o
       }
     }
   } else {
-    const mods = jumpMods(s, p, from, to, step.kind, bounding);
+    const carrier = ballHolder(s);
+    const choiceCanMatter = ctx.mode === 'execute' && ffbParity(s, 11) && !bounding && !opts.reactionMove
+      && s.turn.active === p.team && !s.match?.pendingPhase && s.teams[p.team].turn <= 6
+      && (step.kind === 'pogo' || step.kind === 'leap') && carrier?.team === p.team && carrier.id !== p.id
+      && !carrier.activated && canScoreWithoutDice(s, carrier);
+    const mods = jumpMods(s, p, from, to, step.kind, bounding, choiceCanMatter);
+    const ignoresDivingTackle = bounding && ffbParity(s, 12);
     const verb = step.kind === 'step' ? 'Move' : step.kind === 'jump' ? 'Jump' : step.kind === 'leap' ? 'Leap' : 'Pogo';
     const res = rollTest(ctx, {
       kind: 'jump',
@@ -263,6 +309,7 @@ export function moveStep(ctx: Ctx, p: Player, act: Activation, step: PathStep, o
       label: `${verb} from ${fmt(from)} to ${fmt(to)}`,
       target: p.ag,
       mods,
+      effectiveMods: choiceCanMatter ? (selected) => resolveJumpModifiers(selected, step.kind) : undefined,
       rule: step.kind === 'jump' ? R.jump : { page: step.kind === 'leap' ? 130 : 133, title: verb },
       outcome: (n, m) => (n === 1 ? 'F1' : d6Success(n, p.ag, m) ? 'S' : 'F'),
       outcomeKey: `jump${p.ag}`,
@@ -270,14 +317,16 @@ export function moveStep(ctx: Ctx, p: Player, act: Activation, step: PathStep, o
       skillReroll: bounding ? { id: 'leap', name: 'Bounding Leap (Rowana Forestfoot)', available: true } : undefined,
       teamReroll: true,
       proAllowed: true,
-      lateMalus: dtCandidates.length ? -2 : undefined,
+      lateMalus: dtCandidates.length ? (ignoresDivingTackle ? 0 : -2) : undefined,
       onFail: failedMove,
     });
-    const diver = offerDivingTackle(ctx, p, dtCandidates, from, res, verb);
+    const diver = offerDivingTackle(ctx, p, dtCandidates, from, res, verb, ignoresDivingTackle);
     const outcome = diver ? res.lateOutcome : res.outcome;
     if (outcome === 'F1') {
-      ctx.emit('move', `${label(p)} rolled a natural 1 and falls over in ${fmt(from)}.`, R.jump);
-      goDown(ctx, p, { kind: 'fellOver', reason: `failed ${verb} (natural 1)`, armBar });
+      if (ffbParity(s, 10)) ctx.emit('move', `${label(p)} rolled a natural 1 and does not leave ${fmt(from)}.`, R.jump);
+      else ctx.emit('move', `${label(p)} rolled a natural 1 and falls over in ${fmt(from)}.`, R.jump);
+      const fall = goDown(ctx, p, { kind: 'fellOver', reason: `failed ${verb} (natural 1)`, armBar });
+      if (fall.avoided && ffbParity(s, 10)) return false;
       throw new ActionStop('fell');
     }
     if (opts.leaveBall) leaveBallBehind(ctx, p);
@@ -307,10 +356,12 @@ export function moveStep(ctx: Ctx, p: Player, act: Activation, step: PathStep, o
     pickUp(ctx, p);
   }
   if (hasBall(s, p) && inScoringEndZone(p.team, p.pos as Coord)) checkTouchdown(ctx, true);
+  return true;
 }
 
 function shadowing(ctx: Ctx, p: Player, from: Coord, markersFrom: Player[]): void {
-  const cands = markersFrom.filter((q) => canUse(q, 'shadowing') && (q.usage.shadowing ?? 0) < q.ma);
+  const revised = ffbParity(ctx.s, 10);
+  const cands = markersFrom.filter((q) => canUse(q, 'shadowing') && (q.usage.shadowing ?? 0) < q.ma && (!revised || !heldInPlace(ctx.s, q)));
   if (!cands.length || playerAt(ctx.s, from)) return;
   const rule = { page: 135, title: 'Shadowing' };
   const sh = chooseOne(ctx, cands, 'shadowing', `${label(p)} dodged out of ${fmt(from)}. Use Shadowing (4+) to follow into the vacated square?`, rule, true);
@@ -324,6 +375,7 @@ function shadowing(ctx: Ctx, p: Player, from: Coord, markersFrom: Player[]): voi
     const old = sh.pos as Coord;
     sh.pos = { ...from };
     ctx.emit('move', `${label(sh)} shadows from ${fmt(old)} into ${fmt(from)}.`, rule, { playerId: sh.id, from: old, to: from });
+    if (revised && !trapdoorCheck(ctx, sh)) ballDisplacedBy(ctx, sh);
   }
 }
 
@@ -396,33 +448,45 @@ export function jumpedSquare(s: Ctx['s'], p: Player, from: Coord, to: Coord, kin
 }
 
 /**
- * V5.5: the modifiers of the Agility Test for a Jump (p.56), Leap (p.132) or Pogo (p.133) from `from` to `to` — the
+ * The modifiers of the Agility Test for a Jump (p.56), Leap (p.130) or Pogo (p.133) from `from` to `to` — the
  * one function used both to roll the test and to show it while planning (so the shown odds are the rolled odds).
  * Jump: −1 per opponent Marking the square left or the square jumped into, whichever is higher (Prehensile Tail −1
  * more); Leap reduces that by 1 to a minimum of −1; Pogo and Bounding Leap ignore negative modifiers; Very Long Legs +1.
  */
-export function jumpMods(s: Ctx['s'], p: Player, from: Coord, to: Coord, kind: PathStep['kind'], bounding = false): Mod[] {
+export function jumpMods(s: Ctx['s'], p: Player, from: Coord, to: Coord, kind: PathStep['kind'], bounding = false, allowDecline = false): Mod[] {
   const markersFrom = markersOf(s, from, p.team);
   const ptCount = markersFrom.length > 0 && markersFrom.some((q) => canUse(q, 'prehensileTail')) ? 1 : 0;
   const markersTo = markersOf(s, to, p.team).filter((q) => q.id !== p.id).length;
   const worst = Math.max(markersFrom.length, markersTo);
   let neg = -worst - ptCount;
-  if (kind === 'leap' && neg < 0) neg = Math.min(-1, neg + 1);
-  if (kind === 'pogo' || bounding) neg = 0;
+  const autoLeap = kind === 'leap' && !allowDecline;
+  if (autoLeap && neg < 0) neg = Math.min(-1, neg + 1);
+  if ((kind === 'pogo' && !allowDecline) || bounding) neg = 0;
   const mods: Mod[] = [];
   if (neg) {
     const marking = `Marked (max of ${markersFrom.length}/${markersTo})`;
-    const leap = kind === 'leap' ? ', Leap −1' : '';
+    const leap = autoLeap ? ', Leap −1' : '';
     if (ffbParity(s, 6) && ptCount) {
-      const base = kind === 'leap' ? Math.min(-1, 1 - worst) : -worst;
+      const base = autoLeap ? Math.min(-1, 1 - worst) : -worst;
       mods.push({ label: marking + leap, value: base });
       if (neg < base) mods.push({ label: 'Prehensile Tail', value: neg - base, optionalSkill: 'prehensileTail', optionalTeam: other(p.team) });
     } else {
       mods.push({ label: marking + (ptCount ? ' + Prehensile Tail' : '') + leap, value: neg });
     }
   }
+  if (allowDecline && kind === 'pogo' && neg < 0) mods.push({ label: 'Pogo', value: 0, optionalSkill: 'pogo' });
+  if (allowDecline && kind === 'leap' && neg < -1) mods.push({ label: 'Leap', value: 0, optionalSkill: 'leap' });
   if (canUse(p, 'veryLongLegs')) mods.push({ label: 'Very Long Legs', value: 1, optionalSkill: 'veryLongLegs' });
   return mods;
+}
+
+function resolveJumpModifiers(mods: Mod[], kind: PathStep['kind']): Mod[] {
+  const skill = mods.find((mod) => mod.optionalSkill === kind);
+  if (!skill) return mods;
+  if (kind === 'pogo') return mods.filter((mod) => mod !== skill && mod.value >= 0);
+  const penalties = mods.filter((mod) => mod.value < 0).reduce((sum, mod) => sum + mod.value, 0);
+  if (penalties >= -1) return mods.filter((mod) => mod !== skill);
+  return mods.map((mod) => mod === skill ? { ...mod, value: 1 } : mod);
 }
 
 export function playerCanActivate(p: Player): boolean {

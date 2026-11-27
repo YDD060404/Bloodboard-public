@@ -24,6 +24,7 @@ import {
   type TeamId,
 } from './engine-global';
 import { computerCoaches, interruptComputer } from './computer';
+import { planDraftInWorker } from './enginepool';
 import { openSaved, stopReplayTimer } from './replayui';
 import { looksLikeHistory, openHistoryText } from './historyio';
 import { looksLikeTraining } from './trainingui';
@@ -104,6 +105,8 @@ export interface SetupDraft {
   kind: 'setup' | 'solidDefence' | 'quickSnap' | 'swarming' | 'dwarfenWisdom';
   team: TeamId;
   positions: Record<string, Coord | null>;
+  /** Positions before each edit to an unconfirmed formation or event move. */
+  moveHistory?: Array<Record<string, Coord | null>>;
 }
 
 export interface KickDraft {
@@ -273,7 +276,7 @@ export interface AppState {
   computer: ComputerUI;
   /** Teams screen: League, Tournament / Exhibition, or Blood Bowl Sevens teams. */
   teamKind: TeamCat;
-  /** 11-a-side or Blood Bowl Sevens (Tournament and Exhibition; League teams are 11-a-side). */
+  /** 11-a-side or Blood Bowl Sevens. */
   teamFormat: TeamFormat;
   /** V5.5: the mode shown by the match set-up (League, Tournament, Exhibition, All-Star). */
   setupMode?: import('./setupPrefs').SetupMode;
@@ -318,6 +321,9 @@ export class App {
   lan: import('./lanclient').LanSession | null = null;
   private listeners: Listener[] = [];
   private planSeq = 0;
+  private stopWorkerPlan?: () => void;
+  private validDraft = false;
+  private earlyConfirm = false;
   private playSeq = 0;
   private readonly mobilePitchMedia = window.matchMedia(MOBILE_PITCH_QUERY);
   private readonly portraitPitchMedia = window.matchMedia(`${TOUCH_PITCH_QUERY} and (orientation: portrait)`);
@@ -454,6 +460,7 @@ export class App {
   }
 
   set(patch: Partial<AppState>) {
+    if (patch.screen && patch.screen !== 'board') stopReplayTimer(this.st.replay);
     Object.assign(this.st, patch);
     this.emit();
   }
@@ -484,7 +491,7 @@ export class App {
   // -------------------------------------------------------------------------
 
   /** Open the board with a new game and context (clears plan, history and playback). */
-  openBoard(game: GameState, ctx: BoardCtx, opts: { docName?: string | null; saveFile?: string | null; matchId?: string | null; initial?: GameState | null } = {}) {
+  openBoard(game: GameState, ctx: BoardCtx, opts: { docName?: string | null; saveFile?: string | null; matchId?: string | null; initial?: GameState | null; keepDirty?: boolean } = {}) {
     stopReplayTimer(this.st.replay);
     this.st.screen = 'board';
     this.st.replay = null;
@@ -501,6 +508,16 @@ export class App {
     }
     this.st.ctx = ctx;
     this.st.history = [];
+    this.actionBy = 'human';
+    const pending = game.pending;
+    if (pending && (ctx.kind === 'match' || ctx.kind === 'practice') && !this.lan?.active
+        && (pending.input.kind === 'playerAction' || pending.input.kind === 'activateSquig')) {
+      const actor = E.findPlayer(pending.base, pending.input.playerId);
+      if (actor) {
+        this.actionBy = ctx.kind === 'match' && E.coachOf(pending.base, actor.team) ? 'computer' : 'human';
+        this.st.history.push({ game: pending.base, title: E.describeInput(pending.base, pending.input), by: this.actionBy });
+      }
+    }
     this.st.playback = null;
     this.st.replayQueue = [];
     this.st.lastExecutedLogId = null;
@@ -513,13 +530,14 @@ export class App {
     this.st.computer = { ...this.st.computer, thinking: false, paused: false, records: [], advisor: null, changes: {} };
     tickClock(this);
     loadClock(this, game);
-    this.replaceGame(game, { docName: opts.docName ?? null });
+    this.replaceGame(game, { docName: opts.docName ?? null, keepDirty: opts.keepDirty });
   }
 
   /** V5.8: host-managed coach context of the open match (shared contract: src/platform/hostext.ts). Invalidated by replaceGame: new match, loading, undo. */
   readonly coachStore = new CoachContextStore();
 
   replaceGame(game: GameState, opts: { docName?: string | null; keepDirty?: boolean; context?: { reason: 'undo'; logLength: number } | { reason: ContextResetCode } } = {}) {
+    this.invalidatePreview();
     if (opts.context && opts.context.reason === 'undo' && 'logLength' in opts.context) this.coachStore.rewind(opts.context.logLength);
     else this.coachStore.invalidate({ code: opts.context && opts.context.reason !== 'undo' ? opts.context.reason : 'replace' });
     this.st.game = game;
@@ -612,7 +630,7 @@ export class App {
     if (p && E.canActivateSquig(this.game, p)) return this.toast('Roll Squig Rage before choosing an action.', 'error');
     const act = this.st.game.turn.activation;
     const draft: Draft = { playerId: pid, action, path: [], clickMode: 'path', ...extra };
-    if (act && act.playerId === pid && act.blitzTarget) draft.blitzTarget = act.blitzTarget;
+    if (action === 'blitz' && act?.action === 'blitz' && act.playerId === pid && !act.awaitingDeclaration && act.blitzTarget) draft.blitzTarget = act.blitzTarget;
     if (!this.st.draft) this.st.draftHistory = [];
     this.recordDraftOp();
     this.st.draft = draft;
@@ -622,6 +640,7 @@ export class App {
   }
 
   cancelDraft(emit = true) {
+    this.invalidatePreview();
     this.st.draft = null;
     this.st.plan = null;
     this.st.stage = 'plan';
@@ -725,43 +744,62 @@ export class App {
     return input;
   }
 
+  private invalidatePreview() {
+    this.planSeq++;
+    this.stopWorkerPlan?.();
+    this.stopWorkerPlan = undefined;
+    this.validDraft = false;
+    this.earlyConfirm = false;
+    this.st.planBusy = false;
+    this.st.plan = null;
+  }
+
+  /** Workers are inactive and this draft needs its complete branch check before execution. */
+  get checksOnConfirm(): boolean {
+    return this.validDraft && !this.earlyConfirm && !this.st.plan && !this.st.planBusy;
+  }
+
+  get canConfirmDraft(): boolean {
+    return this.st.plan?.ok ?? (this.earlyConfirm || this.checksOnConfirm);
+  }
+
   recomputePlan() {
+    this.invalidatePreview();
     const input = this.draftInput();
     if (!input) return;
-    const key = JSON.stringify({ input, f: this.st.followUp });
-    this.st.planKey = key;
+    const game = this.game, followUp = this.st.followUp;
+    const active = game.turn.activation;
+    const endsHungry = active?.bloodlust === 'hungry' && active.playerId !== input.playerId;
+    const hungry = endsHungry && active ? this.player(active.playerId) : undefined;
+    this.validDraft = !(hungry?.location === 'pitch' && !E.biteTargetAdjacent(game, hungry)) && E.validateInput(game, input).length === 0;
+    // Nothing remains in these routes to become illegal following an intervening roll or opposing decision.
+    const stationaryAttack = !input.path.length && (input.action === 'block' || input.action === 'pass');
+    const simpleMove = input.action === 'move' && input.path.length <= 1 && input.path.every(step => step.kind === 'step');
+    this.earlyConfirm = this.validDraft && !endsHungry && !input.desperate && !input.starRule && (stationaryAttack || simpleMove);
+    this.st.planKey = JSON.stringify({ input, f: followUp });
     this.st.planBusy = true;
     this.emit();
-    const seq = ++this.planSeq;
-    setTimeout(() => {
-      if (seq !== this.planSeq || !this.st.draft) return;
-      let plan: PlanResult;
-      try {
-        plan = E.planAction(this.st.game, input, { followUp: this.st.followUp });
-      } catch (e) {
-        console.error(e);
-        plan = {
-          ok: false,
-          errors: [`Internal error while planning: ${(e as Error).message}`],
-          input,
-          steps: [],
-          withTeamRerolls: null,
-          withoutTeamRerolls: null,
-          assumptions: [],
-          traceEvents: [],
-          teamRerollsAvailable: 0,
-        };
-      }
-      if (seq !== this.planSeq) return;
-      this.st.plan = plan;
+    const seq = this.planSeq;
+    setTimeout(async () => {
+      if (seq !== this.planSeq || game !== this.game || !this.st.draft) return;
+      const job = planDraftInWorker(game, input, followUp);
+      this.stopWorkerPlan = job?.cancel;
+      const plan = job && await job.result;
+      if (seq !== this.planSeq || game !== this.game || !this.st.draft) return;
+      this.stopWorkerPlan = undefined;
       this.st.planBusy = false;
+      this.st.plan = plan;
       this.emit();
     }, 30);
   }
 
   review() {
-    if (!this.st.plan?.ok) return;
-    this.st.stage = 'review';
+    if (this.st.planBusy) return;
+    const input = this.draftInput();
+    if (!input) return;
+    // With no worker, enumerate only when the coach asks for Details or confirms a route that requires a full check.
+    this.st.plan ??= E.planAction(this.game, input, { followUp: this.st.followUp });
+    if (this.st.plan.ok) this.st.stage = 'review';
     this.emit();
   }
 
@@ -772,7 +810,11 @@ export class App {
 
   /** Confirm straight from the plan (the odds are shown next to the Confirm button in the tray). */
   confirmNow() {
-    if (!this.st.plan?.ok || this.st.planBusy || this.st.game.pending || this.playbackActive() || this.lan?.busy) return;
+    if (!this.canConfirmDraft || this.st.game.pending || this.playbackActive() || this.lan?.busy) return;
+    if (this.checksOnConfirm) {
+      this.review();
+      if (!this.st.plan?.ok) return;
+    }
     this.st.stage = 'review';
     this.confirm();
   }
@@ -780,9 +822,9 @@ export class App {
   confirm() {
     const input = this.draftInput();
     const plan = this.st.plan;
-    if (!input || !plan?.ok || this.st.stage !== 'review') return;
+    if (!input || !this.canConfirmDraft || this.st.stage !== 'review' || this.game.pending || this.playbackActive()) return;
     if (this.lan?.active) { lanSend(this, { kind: 'action', input }); return; }
-    const summary = planSummaryForLog(this.st.game, plan);
+    const summary = plan?.ok ? planSummaryForLog(this.st.game, plan) : undefined;
     const before = this.st.game;
     const res = E.execute(before, input, summary);
     this.afterExecution(res, before, E.describeInput(before, input), false);
@@ -847,6 +889,7 @@ export class App {
       this.st.history.push({ game: before, title, by });
       this.actionBy = by;
     }
+    this.invalidatePreview();
     this.st.game = res.state;
     this.st.dirty = true;
     this.st.setupDraft = null;
@@ -1051,52 +1094,63 @@ export interface App {
  *  - Everything else (a new match, Save As, a name that already exists) creates a NEW file with a free name (`Name`, `Name (1)` …) —
  *    an identical display name never authorises replacing another match.
  */
-function matchSaveOptions(app: App) {
+export function capturePosition(app: App, name: string, notes?: string): SaveFile {
   const st = app.st;
-  const ctxs = { coachContext: app.coachStore.persistable() } as Record<string, unknown>;
-  return { matchId: st.matchId ?? undefined, initial: st.matchInitial, ...(ctxs.coachContext ? { coachContext: ctxs.coachContext as never } : {}) };
+  const coachContext = app.coachStore.persistable();
+  tickClock(app);
+  return E.toSaveFile(withClock(app, app.game), name, notes ?? app.game.notes, {
+    matchId: st.matchId ?? undefined, initial: st.matchInitial, ...(coachContext ? { coachContext } : {}),
+  });
+}
+
+const positionWrites = new WeakMap<App, Promise<void>>();
+
+function savePosition(app: App, name: string, notes: string | undefined, saveAs: boolean): Promise<void> {
+  const { ctx, saveFile } = app.st;
+  const snapshot = JSON.stringify(app.game);
+  const file = capturePosition(app, name, notes);
+  const json = JSON.stringify(file, null, 1);
+  const write = async () => {
+    try {
+      let target = saveAs ? null : app.st.ctx === ctx && app.st.docName === name ? app.st.saveFile : saveFile;
+      if (target) {
+        const other = await app.store.load(target).then(E.parseSaveFile).catch(() => null);
+        if (!other?.ok) target = null;
+        else {
+          const otherMatch = other.save.state.match;
+          const otherId = otherMatch ? other.save.meta?.matchId ?? E.legacyMatchId(other.save.state) : null;
+          const matchId = file.state.match ? file.meta?.matchId ?? E.legacyMatchId(file.state) : null;
+          if (otherId !== matchId) target = null;
+        }
+      }
+      if (target) await app.store.save(target, json);
+      else target = await saveUnique(app.store, name, json);
+      if (app.st.ctx !== ctx || (!saveAs && app.st.docName !== name)) return;
+      if (saveAs) app.st.docName = name;
+      app.st.saveFile = target;
+      if (JSON.stringify(app.game) === snapshot) app.st.dirty = false;
+      app.toast(`Saved “${target}” (${app.store.kind === 'native' ? 'Positions folder' : 'browser storage'}).`);
+    } catch (e) {
+      if (app.st.ctx === ctx) app.toast(`Could not save: ${(e as Error).message}`, 'error');
+    }
+  };
+  const queued = (positionWrites.get(app) ?? Promise.resolve()).then(write);
+  positionWrites.set(app, queued);
+  return queued;
 }
 
 App.prototype.saveCurrent = async function (this: App, notes?: string) {
   if (this.lan?.active) return this.toast('A network match is saved by the host\'s server (journal). Download the verified history from the Network match window.', 'error');
   const name = (this.st.docName ?? '').trim();
   if (!name) return this.set({ modal: { kind: 'saveAs' } });
-  tickClock(this);
-  const file = E.toSaveFile(withClock(this, this.st.game), name, notes ?? this.st.game.notes, matchSaveOptions(this));
-  const json = JSON.stringify(file, null, 1);
-  try {
-    let target = this.st.saveFile;
-    if (target) {
-      // update in place — but never over a file that holds a DIFFERENT match
-      const other = await this.store.load(target).then((t) => E.parseSaveFile(t)).catch(() => null);
-      const otherId = other && other.ok ? other.save.meta?.matchId ?? (other.save.state.match ? E.legacyMatchId(other.save.state) : null) : null;
-      if (other && other.ok && otherId && file.meta && otherId !== file.meta.matchId && file.state.match) target = null;
-    }
-    if (target) await this.store.save(target, json);
-    else target = await saveUnique(this.store, name, json);
-    this.st.saveFile = target;
-    this.st.dirty = false;
-    this.toast(`Saved “${target}” (${this.store.kind === 'native' ? 'Positions folder' : 'browser storage'}).`);
-  } catch (e) {
-    this.toast(`Could not save: ${(e as Error).message}`, 'error');
-  }
+  await savePosition(this, name, notes, false);
 };
 
 /** Save As: always a new file (a free name), never a replacement. */
 App.prototype.saveAs = async function (this: App, name: string, notes?: string) {
   const clean = name.trim();
   if (!clean) return this.toast('Please enter a name.', 'error');
-  tickClock(this);
-  const file = E.toSaveFile(withClock(this, this.st.game), clean, notes ?? this.st.game.notes, matchSaveOptions(this));
-  try {
-    const target = await saveUnique(this.store, clean, JSON.stringify(file, null, 1));
-    this.st.docName = clean;
-    this.st.saveFile = target;
-    this.st.dirty = false;
-    this.toast(`Saved “${target}” (${this.store.kind === 'native' ? 'Positions folder' : 'browser storage'}).`);
-  } catch (e) {
-    this.toast(`Could not save: ${(e as Error).message}`, 'error');
-  }
+  await savePosition(this, clean, notes, true);
 };
 
 App.prototype.open = async function (this: App, name: string, how: 'auto' | 'position' | 'replay' = 'auto') {
@@ -1133,7 +1187,7 @@ App.prototype.openLoaded = function (this: App, state: GameState, name: string, 
     for (const c of computerCoaches(this)) ids[c.team] = { coachId: c.entry.id, coachVersion: c.entry.version, schema: c.entry.contextSchema };
     this.st.contextRestore = this.coachStore.restore(save?.meta?.coachContext as never, ids, state.log.length);
   }
-  else this.openBoard(state, { kind: 'practice', name, start: E.cloneState(state) }, { docName: name });
+  else this.openBoard(state, { kind: 'practice', name, start: E.cloneState(state) }, { docName: name, saveFile });
 };
 
 export function planSummaryForLog(game: GameState, plan: PlanResult): { headline: string; steps: string[]; probabilities: string[]; assumptions: string[] } {

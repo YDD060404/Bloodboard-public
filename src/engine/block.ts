@@ -2,10 +2,10 @@ import { adjacent, eq, fmt, inBounds, neighbours, pushSquares } from './board';
 import { ballDisplacedBy, bounce, checkTouchdown, throwIn } from './ball';
 import { ActionStop, Ctx, IllegalAction } from './context';
 import { BLOCK_FACE_LABEL, blockFace, type BlockFace } from './dice';
-import { armourAndInjury, crowdInjury, goDown, moveOffPitch , trapdoorCheck } from './injury';
+import { armourAndInjury, bothKnockedDown, blockSkillAvailable, crowdInjury, finishMultipleBlockInjuries, goDown, moveOffPitch, trapdoorCheck } from './injury';
 import { payMovement, pickUp } from './move';
 import { cheeringBonus, useCheeringBonus } from './match';
-import { lonerValue, mascotAvailable, mascotCaptainFree, mascotCheck, proAvailable, rollTest, teamRerollsAvailable, useTeamReroll, VETERAN_RULE } from './roll';
+import { lonerValue, mascotAvailable, mascotCaptainFree, mascotCheck, proAvailable, rerollFailedProCheck, rollTest, teamRerollsAvailable, useLeaderReroll, useTeamReroll, VETERAN_RULE } from './roll';
 import { R } from './rules';
 import { foulAppearance, pileDriver, targetReactions } from './reactions';
 import { BLOCKS_BEING_BLOCKED, gated, SKILL_BY_ID } from './skills';
@@ -187,6 +187,26 @@ function effectiveFace(f: BlockFace, att: Player, def: Player): BlockFace {
   return dodge ? 'push' : 'pow';
 }
 
+function blockInterruptedByReactions(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: Activation): boolean {
+  const interrupted = ffbParity(ctx.s, 5) ? blockBlockedReason(ctx, att, def, bc) : null;
+  if (!interrupted) return false;
+  ctx.emit('note', `The Block cannot continue after the reactions: ${interrupted}`, R.block);
+  act.blocksDone += 1;
+  if (!bc.isBlitz || ctx.turnover) act.over = true;
+  return true;
+}
+
+/** Withergrasp counts as having Dodge for the first opposing Block of the Drive (p.210). */
+function startWatchOut(ctx: Ctx, att: Player, def: Player): boolean {
+  const watchOut = def.team !== att.team && starReady(ctx.s, def, 'withergrasp') && grantTempSkill(def, 'dodge', 'activation');
+  if (watchOut) spendStar(ctx, def, `the first Block against ${label(def)} this Drive — he counts as having Dodge for it.`);
+  return watchOut;
+}
+
+function endWatchOut(def: Player): void {
+  def.skills = def.skills.filter((k) => !(k.id === 'dodge' && k.until));
+}
+
 /** Perform a full Block (p.60-63). Throws ActionStop if the attacker's activation ends. */
 export function performBlock(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: Activation, second = false): void {
   const why = blockBlockedReason(ctx, att, def, bc);
@@ -195,32 +215,29 @@ export function performBlock(ctx: Ctx, att: Player, def: Player, bc: BlockContex
 
   ctx.emit('block', `${label(att)} ${second ? 'blocks again (Frenzy)' : 'blocks'} ${label(def)} in ${fmt(def.pos)}.`, bc.isBlitz ? R.blitz : R.block, { attacker: att.id, defender: def.id });
 
-  // Foul Appearance (p.128, before any other dice), then the target's Trickster (p.138) and Dump-off (p.128).
-  // (A Frenzy second Block is a new Block Action: they apply again.)
+  // Foul Appearance goes first (p.128). A Frenzy second Block runs the same sequence again.
   if (!bc.ballAndChain) foulAppearance(ctx, att, def, act, 'Block');
-  targetReactions(ctx, att, def, { trickster: !bc.ballAndChain });
-  if (ffbParity(ctx.s, 5)) {
-    const interrupted = blockBlockedReason(ctx, att, def, bc);
-    if (interrupted) {
-      ctx.emit('note', `The Block cannot continue after the reactions: ${interrupted}`, R.block);
-      act.blocksDone += 1;
-      if (!bc.isBlitz || ctx.turnover) act.over = true;
-      return;
-    }
-    attFrom = att.pos as Coord;
+  // FUMBBL bb2025 Block resolves Dump-off, then Dauntless, then Trickster before counting assists.
+  const tricksterAfterDauntless = ffbParity(ctx.s, 9) && !bc.ballAndChain && canUse(def, 'trickster');
+  targetReactions(ctx, att, def, { trickster: !bc.ballAndChain && !tricksterAfterDauntless });
+  if (blockInterruptedByReactions(ctx, att, def, bc, act)) return;
+  if (ffbParity(ctx.s, 5)) attFrom = att.pos as Coord;
+  let earlyAttBase: number | undefined;
+  if (tricksterAfterDauntless) {
+    earlyAttBase = dauntless(ctx, att, def);
+    targetReactions(ctx, att, def, { trickster: true, dumpOff: false });
+    if (blockInterruptedByReactions(ctx, att, def, bc, act)) return;
   }
 
-  // Withergrasp Doubledrool's Watch Out! (p.210): the first time each Drive he is Blocked by an opponent, he counts as having Dodge.
-  const watchOut = def.team !== att.team && starReady(ctx.s, def, 'withergrasp') && grantTempSkill(def, 'dodge', 'activation');
-  if (watchOut) spendStar(ctx, def, `the first Block against ${label(def)} this Drive — he counts as having Dodge for it.`);
+  const watchOut = startWatchOut(ctx, att, def);
   try {
-    const attBase = dauntless(ctx, att, def);
+    const attBase = earlyAttBase ?? dauntless(ctx, att, def);
     const st = blockStrength(ctx, att, def, bc, attBase);
     if (cheeringApplies(ctx.s, { ...bc, noCheering: false })) useCheeringBonus(ctx.s, att.team);
     const eff = blockDiceAndChoice(ctx, att, def, bc, act, st);
     resolveBlockResult(ctx, att, def, eff, bc, act, attFrom);
   } finally {
-    if (watchOut) def.skills = def.skills.filter((k) => !(k.id === 'dodge' && k.until));
+    if (watchOut) endWatchOut(def);
   }
 }
 
@@ -379,15 +396,11 @@ function blockReroll(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: 
       pool = rollPool(ctx, st.dice, whole);
       ctx.emit('roll', `Block dice re-rolled: ${poolText(pool)}.`, R.blockDice, { pool });
     } else if (choice === 'team' || choice === 'leader' || choice === 'mascot') {
-      const t = s.teams[att.team];
       if (choice === 'team') useTeamReroll(ctx, att.team, ' on the block dice');
+      else if (choice === 'leader') useLeaderReroll(ctx, att.team, true);
       else if (choice === 'mascot') {
         ctx.emit('reroll', "Team Mascot's Team Re-roll used on the block dice.", { page: 144, title: 'Team Mascot' });
         if (faq2026(s)) mascotCaptainFree(ctx, att.team);
-      }
-      else {
-        t.leaderReroll = false;
-        ctx.emit('reroll', `Leader Re-roll used on the block dice (${t.rerolls} left).`, R.rerolls);
       }
       let ok = true;
       if (lonerX) {
@@ -418,7 +431,8 @@ function blockReroll(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: 
         act.proUsed = true;
         const pr = ctx.roll({ dice: [6], interpret: ([n]) => (n >= 3 ? 'S' : 'F'), cacheKey: 'pro3', by: att.team, judge: (v) => (v === 'S' ? 1 : -1) });
         allowed = pr.value === 'S';
-        ctx.emit('roll', `Pro: rolled ${pr.faces[0]}; needs 3+ — ${allowed ? 're-roll' : 'no re-roll'}.`, { page: 133, title: 'Pro' });
+        ctx.emit('roll', `Pro: rolled ${pr.faces[0]}; needs 3+ — ${allowed ? 're-roll' : ffbParity(s, 16) ? 'Pro check failed' : 'no re-roll'}.`, { page: 133, title: 'Pro' });
+        if (!allowed) allowed = rerollFailedProCheck(ctx, att);
       } else {
         face = choice === 'brawler' ? 'bothDown' : 'playerDown';
         if (choice === 'brawler') act.brawlerUsed = true;
@@ -677,7 +691,16 @@ export function performMultipleBlock(ctx: Ctx, att: Player, d1: Player, d2: Play
   let stop: ActionStop | null = null;
   // FFB b53c682 StepBlockRollMultiple (223-239, 300-331, 450-495): the dice of EVERY target are rolled and every result
   // is chosen before any Block is evaluated; then the evaluations run in target order.
-  const chosen: Array<{ d: Player; eff: BlockFace } | null> = ffbParity(ctx.s, 2) ? multipleBlockDice(ctx, att, pairs, bc, act, attFrom, rule, (e) => (stop = stop ?? e)) : pairs.map(({ d, st }) => {
+  const chooseDice = () => {
+    const watching = ffbParity(ctx.s, 12) ? pairs.filter(({ d }) =>
+      d.location === 'pitch' && d.stance === 'standing' && d.pos && adjacent(attFrom, d.pos) && startWatchOut(ctx, att, d)) : [];
+    try {
+      return multipleBlockDice(ctx, att, pairs, bc, act, attFrom, rule, (e) => (stop = stop ?? e));
+    } finally {
+      for (const { d } of watching) endWatchOut(d);
+    }
+  };
+  const chosen: Array<{ d: Player; eff: BlockFace } | null> = ffbParity(ctx.s, 2) ? chooseDice() : pairs.map(({ d, st }) => {
     // Games saved before this build: roll, re-roll and choose target by target, as they were played.
     if (stop) return null;
     if (d.location !== 'pitch' || d.stance !== 'standing' || !d.pos || !adjacent(attFrom, d.pos)) {
@@ -694,6 +717,11 @@ export function performMultipleBlock(ctx: Ctx, att: Player, d1: Player, d2: Play
     }
   });
   const knockedDown: Player[] = [];
+  if (ffbParity(ctx.s, 19)) ctx.multipleBlock = {
+    attacker: att.id,
+    attackerSkills: new Set(att.skills.map(sk => sk.id).filter(id => canUse(att, id))),
+    injuries: [],
+  };
   for (const c of chosen) {
     if (!c) continue;
     // FFB b53c682 bb2025 StepBlockRollMultiple.generateBlockEvaluationSequence pushes an evaluation for every target, and
@@ -719,6 +747,7 @@ export function performMultipleBlock(ctx: Ctx, att: Player, d1: Player, d2: Play
   }
   act.blocksDone = 2;
   act.over = true;
+  if (ctx.multipleBlock) finishMultipleBlockInjuries(ctx);
   checkTouchdown(ctx, true);
   if (stop || ctx.turnover) throw stop ?? new ActionStop('turnover');
   if (audited) pileDriver(ctx, att, knockedDown, act);
@@ -742,15 +771,16 @@ function faceDetail(f: BlockFace, att: Player, def: Player, bc: BlockContext): s
 }
 
 function protectsOnBothDown(ctx: Ctx, player: Player): boolean {
-  if (!canUse(player, 'block')) return false;
+  if (!blockSkillAvailable(ctx, player, 'block')) return false;
   if (!ffbParity(ctx.s, 3)) return true;
+  const alreadyDown = player.stance !== 'standing';
   return ctx.ask({
     type: 'skill',
     team: player.team,
-    prompt: `Both Down: use Block to keep ${label(player)} Standing?`,
+    prompt: alreadyDown ? `Both Down: use Block to prevent a second Knock Down on ${label(player)}?` : `Both Down: use Block to keep ${label(player)} Standing?`,
     context: { skill: 'block' },
     options: [
-      { id: 'yes', label: 'Use Block (stay Standing)' },
+      { id: 'yes', label: alreadyDown ? 'Use Block (avoid the second hit)' : 'Use Block (stay Standing)' },
       { id: 'no', label: 'Do not use Block' },
     ],
     rule: { page: 124, title: 'Block' },
@@ -759,7 +789,7 @@ function protectsOnBothDown(ctx: Ctx, player: Player): boolean {
 
 function resolveBlockResult(ctx: Ctx, att: Player, def: Player, eff: BlockFace, bc: BlockContext, act: Activation, attFrom: Coord): void {
   const jugg = bc.isBlitz && canUse(att, 'juggernaut');
-  if (bc.attackerDown && (eff === 'playerDown' || eff === 'bothDown')) {
+  if (bc.attackerDown && (!ctx.multipleBlock || att.location !== 'pitch') && (eff === 'playerDown' || eff === 'bothDown')) {
     // Multiple Block, the blocker already went down in the other Block. FFB b53c682: StepBlockChoice (SKULL) and
     // mixed/block/StepBothDown set the blocker FALLING again from Prone (Both Down: unless they use Block; the target
     // falls unless it uses Block), and bb2025 StepDropFallingPlayers makes the Armour Roll for each FALLING player
@@ -772,7 +802,8 @@ function resolveBlockResult(ctx: Ctx, att: Player, def: Player, eff: BlockFace, 
     return;
   }
   if (eff === 'playerDown') {
-    goDown(ctx, att, { kind: 'knockedDown', by: def, inBlock: true, reason: 'Player Down' });
+    const down = goDown(ctx, att, { kind: 'knockedDown', by: def, inBlock: true, reason: 'Player Down' });
+    if (ctx.multipleBlock && down.avoided) return;
     act.over = true;
     checkTouchdown(ctx, false);
     throw new ActionStop('attacker down');
@@ -799,7 +830,7 @@ function resolveBlockResult(ctx: Ctx, att: Player, def: Player, eff: BlockFace, 
     }
     // Wrestle (p.138): either player may use it; both are Placed Prone.
     let wrestle = false;
-    if (canUse(att, 'wrestle')) {
+    if (blockSkillAvailable(ctx, att, 'wrestle')) {
       const c = ctx.ask({
         type: 'wrestle',
         team: att.team,
@@ -843,12 +874,13 @@ function resolveBlockResult(ctx: Ctx, att: Player, def: Player, eff: BlockFace, 
     // Resolve both halves of Both Down with the skills available before either player falls (p.131).
     const attackerMightyBlow = bc.multipleMightyBlow ?? (ffbParity(ctx.s, 4) ? canUse(att, 'mightyBlow') : undefined);
     let attackerDown = false;
-    if (!attBlock) {
-      const r = goDown(ctx, att, { kind: 'knockedDown', by: def, inBlock: true, reason: 'Both Down' });
-      attackerDown = !r.avoided;
-    }
     let defDown = false;
-    if (!defBlock) defDown = !goDown(ctx, def, { kind: 'knockedDown', by: att, inBlock: true, reason: 'Both Down', mightyBlow: attackerMightyBlow }).avoided;
+    if (!attBlock && !defBlock && (!bc.multiple || ctx.multipleBlock) && ffbParity(ctx.s, 18)) {
+      ({ attackerDown, defDown } = bothKnockedDown(ctx, att, def, !!attackerMightyBlow));
+    } else {
+      if (!attBlock) attackerDown = !goDown(ctx, att, { kind: 'knockedDown', by: def, inBlock: true, reason: 'Both Down' }).avoided;
+      if (!defBlock) defDown = !goDown(ctx, def, { kind: 'knockedDown', by: att, inBlock: true, reason: 'Both Down', mightyBlow: attackerMightyBlow }).avoided;
+    }
     checkTouchdown(ctx, false);
     if (attackerDown) {
       act.over = true;
@@ -866,6 +898,14 @@ export interface PushOutcome {
   moved: boolean;
   crowd: boolean;
   to: Coord | null;
+}
+
+interface PushEffects {
+  moved: Player[];
+  deferCrowd?: boolean;
+  resolveCrowd?: () => void;
+  stopBlockedChain?: boolean;
+  chainStopped?: boolean;
 }
 
 /** Push the target back, handle follow-up, ball, knock-down (for POW), Frenzy. */
@@ -891,11 +931,11 @@ function resolvePush(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: 
     standFirm = c === 'yes';
   }
   let out: PushOutcome = { moved: false, crowd: false, to: null };
-  const pushedAround: Player[] = [];
+  const effects: PushEffects = { moved: [], deferCrowd: ffbParity(s, 8), stopBlockedChain: ffbParity(s, 9) };
   if (standFirm) {
     if (!def.rooted) ctx.emit('push', `${label(def)} uses Stand Firm and is not pushed.`, { page: 136, title: 'Stand Firm' });
   } else {
-    out = pushPlayer(ctx, att, attFrom, def, true, bc, jugg, pushedAround);
+    out = pushPlayer(ctx, att, attFrom, def, true, bc, jugg, effects);
     if (out.moved && canUse(att, 'eyeGouge')) {
       def.eyeGouged = true;
       ctx.emit('note', `Eye Gouge: ${label(def)} cannot provide assists until next activated.`, { page: 128, title: 'Eye Gouge' });
@@ -984,6 +1024,9 @@ function resolvePush(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: 
     }
   }
 
+  // The Follow-up decision precedes the crowd's Injury Roll and Throw-in (p.63).
+  effects.resolveCrowd?.();
+
   // Strip Ball (p.136): after the Follow-up, before becoming Prone.
   if (out.moved && !out.crowd && hasBall(s, def) && canUse(att, 'stripBall') && !canUse(def, 'sureHands') && !canUse(def, 'monstrousMouth')) {
     const c = ctx.ask({
@@ -1004,16 +1047,16 @@ function resolvePush(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: 
   }
 
   // Players pushed onto a loose ball make it bounce (no Turnover).
-  for (const q of pushedAround) if (q.location === 'pitch') ballDisplacedBy(ctx, q);
+  for (const q of effects.moved) if (q.location === 'pitch') ballDisplacedBy(ctx, q);
 
-  // POW: knocked down in the new square (unless in the crowd).
+  // POW: knocked down where the push leaves the target (unless in the crowd).
   if (pow && def.location === 'pitch' && def.stance === 'standing') {
     const down = !goDown(ctx, def, { kind: 'knockedDown', by: att, inBlock: true, reason: 'POW!', mightyBlow: bc.multipleMightyBlow }).avoided;
     if (down && !bc.multiple) pileDriver(ctx, att, def, act);
   }
   // Treacherous Trapdoor (Prayer to Nuffle, p.143): pushed players and a Follow-up onto a Trapdoor, once the Block is resolved.
-  for (const q of [...pushedAround, ...(att.pos && !eq(att.pos, attFrom) ? [att] : [])]) trapdoorCheck(ctx, q);
-  afterBlock(ctx, att, def, bc, act, true, out.moved || standFirm);
+  for (const q of [...effects.moved, ...(att.pos && !eq(att.pos, attFrom) ? [att] : [])]) trapdoorCheck(ctx, q);
+  afterBlock(ctx, att, def, bc, act, true, out.moved || standFirm || effects.chainStopped === true);
 }
 
 /**
@@ -1049,14 +1092,14 @@ export function crowdPushSquares(s: GameState, victim: Player): Coord[] {
  * players moved onto a loose ball make it bounce.
  */
 export function pushAway(ctx: Ctx, att: Player, fromSq: Coord, victim: Player): PushOutcome {
-  const moved: Player[] = [];
+  const effects: PushEffects = { moved: [] };
   if (victim.rooted) {
     ctx.emit('push', `${label(victim)} is Rooted and cannot be Pushed Back.`, { page: 137, title: 'Take Root' });
     return { moved: false, crowd: false, to: null };
   }
-  const out = pushPlayer(ctx, att, fromSq, victim, false, { isBlitz: false, declaredBlock: false, ballAndChain: true }, false, moved);
-  for (const q of moved) if (q.location === 'pitch') ballDisplacedBy(ctx, q);
-  for (const q of moved) trapdoorCheck(ctx, q);
+  const out = pushPlayer(ctx, att, fromSq, victim, false, { isBlitz: false, declaredBlock: false, ballAndChain: true }, false, effects);
+  for (const q of effects.moved) if (q.location === 'pitch') ballDisplacedBy(ctx, q);
+  for (const q of effects.moved) trapdoorCheck(ctx, q);
   return out;
 }
 
@@ -1064,7 +1107,7 @@ export function pushAway(ctx: Ctx, att: Player, fromSq: Coord, victim: Player): 
  * Push `victim` away from `fromSq` (p.62-63). Recursively resolves chain
  * pushes. Returns where the victim went.
  */
-function pushPlayer(ctx: Ctx, att: Player, fromSq: Coord, victim: Player, first: boolean, bc: BlockContext, jugg: boolean, moved: Player[]): PushOutcome {
+function pushPlayer(ctx: Ctx, att: Player, fromSq: Coord, victim: Player, first: boolean, bc: BlockContext, jugg: boolean, effects: PushEffects): PushOutcome {
   const s = ctx.s;
   const vFrom = victim.pos as Coord;
   const grab = canUse(att, 'grab') && !grabForbidden(s, att);
@@ -1126,17 +1169,24 @@ function pushPlayer(ctx: Ctx, att: Player, fromSq: Coord, victim: Player, first:
     ctx.emit('push', `${label(victim)} is pushed out of ${fmt(vFrom)} into the crowd!`, R.crowdPush, { playerId: victim.id, from: vFrom, crowd: true });
     const hadBall = hasBall(s, victim);
     moveOffPitch(victim, 'reserves');
-    victim.location = 'reserves';
-    if (victim.team === s.turn.active) ctx.setTurnover(`${label(victim)} was pushed into the crowd`, R.crowdPush);
-    crowdInjury(ctx, victim, att);
-    if (hadBall) {
-      ctx.emit('ball', `The ball goes into the crowd with ${label(victim)} and is thrown in.`, R.crowdPush);
-      throwIn(ctx, vFrom, offSq);
+    const resolveCrowd = () => {
+      if (victim.team === s.turn.active) ctx.setTurnover(`${label(victim)} was pushed into the crowd`, R.crowdPush);
+      crowdInjury(ctx, victim, att);
+      if (hadBall) {
+        ctx.emit('ball', `The ball goes into the crowd with ${label(victim)} and is thrown in.`, R.crowdPush);
+        throwIn(ctx, vFrom, offSq);
+      }
+    };
+    if (effects.deferCrowd) {
+      if (hadBall) s.ball = { kind: 'none' };
+      effects.resolveCrowd = resolveCrowd;
+    } else {
+      resolveCrowd();
     }
     return { moved: true, crowd: true, to: null };
   }
 
-  // Choose among candidates; Stand Firm on chain-pushed players may block a square.
+  // A blocked chain stops altogether in revision 9. Earlier games can reselect.
   let options = candidates.slice();
   for (;;) {
     if (!options.length) {
@@ -1156,12 +1206,11 @@ function pushPlayer(ctx: Ctx, att: Player, fromSq: Coord, victim: Player, first:
     const occ = playerAt(s, to);
     if (occ) {
       // Chain push (p.63). A Rooted player cannot be pushed (p.137).
+      let blocked = false;
       if (occ.rooted) {
+        blocked = true;
         ctx.emit('push', `${label(occ)} is Rooted; ${label(victim)} cannot be pushed into ${fmt(to)}.`, { page: 137, title: 'Take Root' });
-        options = options.filter((c2) => !eq(c2, to));
-        continue;
-      }
-      if (canUse(occ, 'standFirm') && !(jugg && occ.team !== att.team)) {
+      } else if (canUse(occ, 'standFirm') && !(jugg && occ.team !== att.team)) {
         const c = ctx.ask({
           type: 'standFirm',
           team: occ.team,
@@ -1173,20 +1222,28 @@ function pushPlayer(ctx: Ctx, att: Player, fromSq: Coord, victim: Player, first:
           rule: { page: 136, title: 'Stand Firm' },
         });
         if (c === 'yes') {
+          blocked = true;
           ctx.emit('push', `${label(occ)} uses Stand Firm; ${label(victim)} cannot be pushed into ${fmt(to)}.`, { page: 136, title: 'Stand Firm' });
-          options = options.filter((c2) => !eq(c2, to));
-          continue;
         }
       }
+      if (blocked) {
+        if (effects.stopBlockedChain) {
+          effects.chainStopped = true;
+          return { moved: false, crowd: false, to: null };
+        }
+        options = options.filter((c2) => !eq(c2, to));
+        continue;
+      }
       ctx.emit('push', `Chain push: ${label(occ)} in ${fmt(to)} will be pushed too.`, R.chainPush);
-      const sub = pushPlayer(ctx, att, vFrom, occ, false, bc, jugg, moved);
+      const sub = pushPlayer(ctx, att, vFrom, occ, false, bc, jugg, effects);
       if (!sub.moved) {
+        if (effects.chainStopped) return sub;
         options = options.filter((c2) => !eq(c2, to));
         continue;
       }
     }
     victim.pos = { ...to };
-    moved.push(victim);
+    effects.moved.push(victim);
     ctx.emit('push', `${label(victim)} is pushed ${fmt(vFrom)} → ${fmt(to)}.`, first ? R.push : R.chainPush, { playerId: victim.id, from: vFrom, to });
     return { moved: true, crowd: false, to };
   }

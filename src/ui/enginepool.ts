@@ -3,16 +3,14 @@
  * decision) run in these workers, off the interface thread; with several workers independent analyses run in
  * parallel. The same pool code and worker script serve the headless Match Lab (src/platform/research/nodepool.ts).
  *
- * Setting ("Analysis workers"): Auto (default), Off (everything on the interface thread, as before V5.7), or 1-8.
- * Kept in Settings/engine.json (the Mac app's support folder) / the browser's local storage. If workers cannot be
- * started (no Web Worker, blocked, script missing) the game silently uses the interface thread and says so in the
- * Coaches card.
+ * The setting is Auto, Off or 1–8, in Settings/engine.json or browser local storage. Without workers the AI can
+ * run on the interface thread. Human drafts defer exact odds until requested or required to validate a route.
  */
 import { EnginePool } from '../platform/pool';
 import { forWorker } from '../platform/analysis';
 import type { WorkerLike } from '../platform/host';
 import type { AIFile, AIMove } from '../ai/index';
-import type { GameState, TeamId } from './engine-global';
+import type { GameState, PlanResult, PlayerActionInput, TeamId } from './engine-global';
 import { createStore } from './storage';
 
 declare global {
@@ -119,6 +117,20 @@ export function getPool(): EnginePool | null {
 }
 
 let builtinSeq = 1_000_000;
+
+// Negative request ids are reserved for human previews, separate from AI decision ids.
+let draftRequest = 0;
+export function planDraftInWorker(game: GameState, input: PlayerActionInput, followUp: boolean) {
+  const p = getPool();
+  if (!p) return null;
+  const request = --draftRequest;
+  const result = p.submit(() => ({ t: 'job', kind: 'plan', state: forWorker(game), input, opts: { followUp } }),
+    { request, label: 'action preview', priority: -1 }).then(reply => {
+      if ('plan' in reply && reply.t === 'done') return reply.plan as PlanResult;
+      return null;
+    });
+  return { result, cancel: () => p.cancelRequest(request, true) };
+}
 
 /**
  * The built-in algorithm's decision (for a parameter file or as the fallback) computed in a worker. Resolves `undefined`

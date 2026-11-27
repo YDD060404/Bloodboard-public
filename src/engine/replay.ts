@@ -24,7 +24,7 @@ export interface ReplayAssessment {
 }
 
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
-const PLAYER_KEEP: Array<keyof Player> = ['id', 'team', 'number', 'name', 'position', 'keywords', 'ma', 'st', 'ag', 'pa', 'av', 'skills', 'defId', 'captain', 'mercenary', 'star', 'journeyman'];
+const PLAYER_KEEP: Array<keyof Player> = ['id', 'team', 'number', 'name', 'position', 'keywords', 'ma', 'st', 'ag', 'pa', 'av', 'skills', 'defId', 'captain', 'mercenary', 'star', 'journeyman', 'nigglingInjuries'];
 
 /**
  * The state at the very start of a match (as createMatch returns it), rebuilt from a saved state of the same match.
@@ -54,9 +54,12 @@ export function reconstructInitial(saved: GameState): GameState | null {
     if (st.apothecary) nt.apothecary = 'available';
     s.teams[t] = nt;
   }
-  s.players = saved.players.map((p) => {
+  s.players = saved.players.filter(p => !p.raised && !p.plagueRecruit && !(p.journeyman && !p.defId && saved.match?.inducements?.[p.team]?.riotousRookies)).map((p) => {
     const q: Record<string, unknown> = {};
-    for (const k of PLAYER_KEEP) if (p[k] !== undefined) q[k] = clone(p[k]);
+    const profile = p.frog ? { ...p, ...p.frog } : p;
+    for (const k of PLAYER_KEEP) if (profile[k] !== undefined) q[k] = clone(profile[k]);
+    const earned = p.leagueInjuries?.flatMap(wound => wound.gettingEven ? [wound.gettingEven] : []) ?? [];
+    if (earned.length) q.skills = profile.skills.filter(sk => sk.id !== 'hatred' || !sk.keyword || !earned.includes(sk.keyword)).map(sk => ({ ...sk }));
     Object.assign(q, { location: 'reserves', pos: null, stance: 'standing', distracted: false, activated: false, usage: {} });
     if (p.veteran) q.veteran = 'ready';
     return q as unknown as Player;
@@ -67,6 +70,7 @@ export function reconstructInitial(saved: GameState): GameState | null {
     kind: m.kind,
     options: m.options,
     teamIds: m.teamIds,
+    ...(m.missedForInjury ? { missedForInjury: m.missedForInjury } : {}),
     ...(m.mirror ? { mirror: m.mirror } : {}),
     rosterRerolls: m.rosterRerolls,
     dedicatedFans: m.dedicatedFans,

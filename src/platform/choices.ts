@@ -181,6 +181,11 @@ export function legalChoices(s: GameState, team: TeamId): LegalChoices {
   if (s.phase === 'driveSetup') {
     const req = buildSetupRequest(s, team);
     out.push({ type: 'setupTeam', owner: team, label: 'Set up for the Drive', actors: [], skeleton: { kind: 'setupTeam', team, positions: req.defaultPositions }, params: [{ name: 'positions', kind: 'enum', required: true, note: `player id → square in your half or null (reserves); ${req.fieldedIds.length} fielded, ≥${req.minLine} on the line, ≤${req.maxWide} per wide zone` }], targetQueries: [], timing: 'Before each Drive.', continuation: 'The kick-off follows.', enabled: true });
+    const concede = { kind: 'concedeWithoutPenalty', team } as const;
+    if (!E.matchInputReason(s, concede)) out.push({
+      type: concede.kind, owner: team, label: 'Concede Without Penalty', actors: [], skeleton: concede, params: [], targetQueries: [],
+      timing: 'During Sevens set-up with fewer than three available players.', continuation: 'The opposition wins and the post-game sequence follows.', enabled: true,
+    });
     return mk('setup', team);
   }
   notes.push(`Phase "${s.phase}" has no coach choice offered by this service yet; the host advances it (pregame, kick-off, touchdown and half transitions).`);

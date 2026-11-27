@@ -1,6 +1,6 @@
 import { arenaChoice, arenaNames } from './arena-theme';
 import { uiIcon } from './ui-art';
-import { App } from './app';
+import { App, capturePosition } from './app';
 import { clear, h } from './dom';
 import { E, type Coord, type GameState, type PathStep, type Player, type TeamId } from './engine-global';
 import { EXAMPLES } from './examples';
@@ -8,7 +8,7 @@ import { openPractice, renderHome, renderLearn } from './home';
 import { currentExercise, currentTutorial, lessonAfterExecution, lessonClick, loadProgress, renderBlockSchoolSide, renderTutorialCard } from './lessons';
 import { renderReplayPanel, replayStep, stopReplayTimer, toggleReplay } from './replayui';
 import { renderLog } from './log';
-import { ensureDraft, matchClick, matchModeLabel, matchPlace, mods as clickMods, renderMatchPanel, setupRemoveSelected } from './matchui';
+import { ensureDraft, matchClick, matchModeLabel, matchPlace, mods as clickMods, renderMatchPanel, setupRemoveSelected, undoMatchSetupMove } from './matchui';
 import { renderModal } from './modals';
 import { renderPlaySide, renderScoreboard, setTopCards } from './panels';
 import { renderDugout, renderInspection } from './sideline';
@@ -25,7 +25,7 @@ import { listCoaches, waitingFor } from '../ai/index';
 import { observe } from './strategy';
 import { renderTray } from './tray';
 import { handleDecisionKey, refreshDecisionKeys } from './decisionkeys';
-import { startClock, tickClock, withClock } from './clock';
+import { startClock } from './clock';
 import { exportCurrentHistory } from './historyio';
 import { installDropImport } from './dropimport';
 import { openAuthor, openTraining, trainingActive, trainingCard } from './trainingui';
@@ -110,37 +110,25 @@ export function boot(root: HTMLElement): App {
       'div',
       { class: 'boardscreen', 'data-mobile-pane': 'pitch' },
       h('div', { class: 'scorewrap' }),
-      h('main', { class: 'main' }, h('section', { class: 'pitchwrap' }, h('div', { class: 'trayhost' }), h('div', { class: 'pitchtools' }), h('div', { class: 'pitcharena' }, h('div', { class: 'pitch-dugout dugout-a' }), h('div', { class: 'pitchhost' }), h('div', { class: 'pitch-dugout dugout-b' })), h('div', { class: 'legend' })), h('div', { class: 'board-rail' }, h('aside', { class: 'sideline' }, h('div', { class: 'inspectionhost' })), h('aside', { class: 'side' }))),
+      h('main', { class: 'main' },
+        h('section', { class: 'pitchwrap' },
+          h('div', { class: 'trayhost' }), h('div', { class: 'pitchtools' }),
+          h('div', { class: 'pitchhost' }),
+          h('div', { class: 'legend' })),
+        h('div', { class: 'board-rail' },
+          h('div', { class: 'dugouts' }, h('div', { class: 'dugout-a' }), h('div', { class: 'dugout-b' })),
+          h('aside', { class: 'sideline' }, h('div', { class: 'inspectionhost' })),
+          h('aside', { class: 'side' }))),
       h('section', { class: 'log' }),
       h('nav', { class: 'phone-panes', 'aria-label': 'Match panels' },
         ([['pitch', 'Pitch', 'board'], ['rail', 'Sideline', 'teams'], ['log', 'Action log', 'learn']] as const).map(([pane, label, icon]) =>
-          h('button', { type: 'button', 'data-pane': pane, 'aria-pressed': String(pane === 'pitch'), onclick: () => showPhonePane(pane) }, uiIcon(icon), label))),
+          h('button', { type: 'button', 'data-pane': pane, 'aria-pressed': String(pane === 'pitch'), onclick: () => showPhonePane(pane) }, uiIcon(icon), h('span', { class: 'pane-label' }, label), pane === 'log' ? h('span', { class: 'pane-abbr' }, 'Log') : null))),
     ),
     h('div', { class: 'modalhost' }),
     h('div', { class: 'toasthost' }),
   );
   root.appendChild(layout);
   const $ = (sel: string) => layout.querySelector(sel) as HTMLElement;
-
-  const arena = $('.pitcharena');
-  const pitchHost = $('.pitchhost');
-  const dugoutA = $('.dugout-a');
-  const dugoutB = $('.dugout-b');
-  const phoneDugouts = h('div', { class: 'phone-dugouts' });
-  const phoneLayout = window.matchMedia('(max-width: 700px), (pointer: coarse) and (max-width: 960px)');
-  function dockDugouts() {
-    if (phoneLayout.matches === phoneDugouts.isConnected) return false;
-    if (phoneLayout.matches) {
-      phoneDugouts.append(dugoutA, dugoutB);
-      $('.board-rail').prepend(phoneDugouts);
-      arena.before(pitchHost);
-    } else {
-      arena.append(dugoutA, pitchHost, dugoutB);
-      phoneDugouts.remove();
-    }
-    return true;
-  }
-  phoneLayout.addEventListener('change', () => { if (dockDugouts()) app.emit(); });
 
   function showPhonePane(pane: 'pitch' | 'rail' | 'log') {
     const board = $('.boardscreen');
@@ -150,6 +138,25 @@ export function boot(root: HTMLElement): App {
     }
     if (pane === 'log' && !app.st.logOpen) app.set({ logOpen: true });
   }
+
+  const shortField = matchMedia('(pointer: coarse) and (orientation: landscape) and (max-width: 960px), (orientation: landscape) and (max-width: 700px)');
+  const viewTools = $('.pitchtools'), fieldLegend = $('.legend');
+  const toolsHome = document.createComment('pitch tools'), legendHome = document.createComment('pitch legend');
+  viewTools.before(toolsHome);
+  fieldLegend.before(legendHome);
+  let trayDetailsOpen = false;
+  function setTrayDetails(open: boolean) {
+    trayDetailsOpen = open;
+    const tray = $('.trayhost');
+    tray.classList.toggle('all-tray-controls', open);
+    const button = tray.querySelector<HTMLButtonElement>('#tray-options');
+    if (!button) return;
+    button.setAttribute('aria-expanded', String(open));
+    button.setAttribute('aria-label', open ? 'Close action details' : 'Show action details');
+    button.textContent = open ? '×' : '•••';
+  }
+  let trayContext: App['st']['ctx'] = app.st.ctx;
+  shortField.addEventListener('change', () => { trayDetailsOpen = false; phoneMenu(false); render(); });
 
   let phoneMenuOpen = false;
   function phoneMenu(open: boolean) {
@@ -180,6 +187,7 @@ export function boot(root: HTMLElement): App {
     host.appendChild(renderInspection(app, id, !!(benchHoverId || hoverPlayer)));
   }
   document.addEventListener('pointerdown', (ev) => {
+    if (trayDetailsOpen && !(ev.target as Element | null)?.closest('.trayhost')) setTrayDetails(false);
     if (phoneMenuOpen && !(ev.target as Element | null)?.closest('.topbar')) phoneMenu(false);
     if (fileMenuOpen && !(ev.target as Element | null)?.closest?.('.dropdown')) {
       fileMenuOpen = false;
@@ -188,6 +196,12 @@ export function boot(root: HTMLElement): App {
   });
 
   layout.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && trayDetailsOpen && !app.st.modal) {
+      ev.stopPropagation();
+      setTrayDetails(false);
+      layout.querySelector<HTMLButtonElement>('#tray-options')?.focus({ preventScroll: true });
+      return;
+    }
     if (ev.key === 'Escape' && phoneMenuOpen) {
       ev.stopPropagation();
       phoneMenu(false);
@@ -197,6 +211,8 @@ export function boot(root: HTMLElement): App {
 
   function topbar() {
     const header = $('.topbar');
+    if (viewTools.parentNode !== toolsHome.parentNode) toolsHome.after(viewTools);
+    if (fieldLegend.parentNode !== legendHome.parentNode) legendHome.after(fieldLegend);
     clear(header);
     const st = app.st;
     header.appendChild(h('button', { class: 'brand linkbtn', title: 'Home', onclick: () => { phoneMenu(false); app.set({ screen: 'home', modal: null }); } }, uiIcon('exhibition'), h('div', null, h('div', { class: 'title' }, 'Bloodboard Unified'), h('div', { class: 'subtitle' }, `Browser edition · ${E.BUILD_FINGERPRINT.version}`))));
@@ -206,7 +222,7 @@ export function boot(root: HTMLElement): App {
     // Regular commands dismiss the phone menu. The File button opens its own submenu.
     t.addEventListener('click', ev => {
       const b = (ev.target as Element).closest('button');
-      if (b && b.id !== 'file-menu-btn') phoneMenu(false);
+      if (b && b.id !== 'file-menu-btn' && !b.closest('.field-view-options')) phoneMenu(false);
     }, true);
     t.addEventListener('change', () => phoneMenu(false));
     const nav = h(
@@ -271,6 +287,7 @@ export function boot(root: HTMLElement): App {
       Object.entries(arenaNames).map(([value, title]) => h('option', { value, selected: value === st.arena }, title)));
     menu.appendChild(h('label', { class: 'arena-control' }, uiIcon('stadium'), ground));
     t.appendChild(menu);
+    if (shortField.matches) t.appendChild(h('div', { class: 'field-view-options' }, viewTools, fieldLegend));
   }
 
   function goSetup() {
@@ -286,7 +303,8 @@ export function boot(root: HTMLElement): App {
     const errors = E.validatePosition(app.game).filter((i) => i.level === 'error');
     if (errors.length) return app.toast(`Fix the position first: ${errors[0].text}`, 'error');
     const s = E.startPlay(app.game);
-    app.openBoard(s, { kind: 'practice', name: app.st.docName ?? 'Tactical board position', start: E.cloneState(s) }, { docName: app.st.docName });
+    const { docName, saveFile, dirty } = app.st;
+    app.openBoard(s, { kind: 'practice', name: docName ?? 'Tactical board position', start: E.cloneState(s) }, { docName, saveFile, keepDirty: dirty });
   }
 
   function newPosition() {
@@ -301,8 +319,7 @@ export function boot(root: HTMLElement): App {
 
   async function exportFile() {
     const name = (app.st.docName ?? 'bloodboard-position').replace(/[^\w\- ]+/g, '').trim() || 'bloodboard-position';
-    tickClock(app);
-    const file = E.toSaveFile(withClock(app, app.game), app.st.docName ?? name, app.game.notes);
+    const file = capturePosition(app, app.st.docName ?? name);
     try {
       const ok = await app.store.exportFile(`${name}.json`, JSON.stringify(file, null, 1));
       if (ok) app.toast('Exported.');
@@ -394,9 +411,10 @@ export function boot(root: HTMLElement): App {
   }
 
   function render() {
-    dockDugouts();
     topbar();
     const onBoard = app.st.screen === 'board';
+    layout.classList.toggle('on-board', onBoard);
+    if (!onBoard || trayContext !== app.st.ctx) { trayDetailsOpen = false; trayContext = app.st.ctx; }
     $('.boardscreen').style.display = onBoard ? '' : 'none';
     if (!onBoard && $('.boardscreen').dataset.mobilePane !== 'pitch') showPhonePane('pitch');
     $('.boardscreen').classList.toggle('log-collapsed', !app.st.logOpen);
@@ -409,11 +427,22 @@ export function boot(root: HTMLElement): App {
     } else {
       if (app.st.ctx.kind === 'match') ensureDraft(app);
       const sw = $('.scorewrap');
+      const focusedScoreControl = sw.contains(document.activeElement) ? document.activeElement?.id : '';
       clear(sw);
       sw.appendChild(renderScoreboard(app));
+      if (focusedScoreControl) document.getElementById(focusedScoreControl)?.focus({ preventScroll: true });
       const tray = $('.trayhost');
+      const focusedTrayOptions = document.activeElement?.id === 'tray-options';
       clear(tray);
-      if (app.st.view === 'play' && app.st.ctx.kind !== 'replay' && !(currentExercise(app) && !app.st.lesson.playing)) tray.appendChild(renderTray(app));
+      if (app.st.view === 'play' && app.st.ctx.kind !== 'replay' && !(currentExercise(app) && !app.st.lesson.playing)) {
+        tray.appendChild(renderTray(app));
+        if (shortField.matches) {
+          tray.appendChild(h('button', { type: 'button', id: 'tray-options', class: 'btn tray-options', 'aria-controls': 'match-tray',
+            title: 'Action details', onclick: () => setTrayDetails(!trayDetailsOpen) }));
+          setTrayDetails(trayDetailsOpen);
+          if (focusedTrayOptions) tray.querySelector<HTMLButtonElement>('#tray-options')?.focus({ preventScroll: true });
+        } else tray.classList.remove('all-tray-controls');
+      }
       pitchTools();
       renderPitch(app, $('.pitchhost'));
       legend();
@@ -422,14 +451,11 @@ export function boot(root: HTMLElement): App {
       const dugoutKey = JSON.stringify([app.st.ctx.kind, app.st.view, app.st.selected, app.st.setupDraft?.team, app.playbackActive(), controlledElsewhere(app, 'A'), controlledElsewhere(app, 'B'), shown.teams, shown.players.filter(p => p.location !== 'pitch'), shown.players.map(p => [p.id, p.team, p.location])]);
       if (lastDugoutKey !== dugoutKey) {
         lastDugoutKey = dugoutKey;
-        const benchLists = () => [dugoutA, dugoutB].flatMap(host => [...host.querySelectorAll<HTMLElement>('.dugout-players')]);
-        const benchScroll = benchLists().map(el => el.scrollTop);
         for (const team of ['A', 'B'] as const) {
           const host = $('.dugout-' + team.toLowerCase());
           clear(host);
           host.appendChild(renderDugout(app, team, id => { benchHoverId = id; inspect(); }));
         }
-        benchLists().forEach((el, i) => { el.scrollTop = benchScroll[i] ?? 0; });
       }
       const side = $('.side');
       const scroll = side.scrollTop;
@@ -767,6 +793,11 @@ export function boot(root: HTMLElement): App {
     const act = g.turn.activation;
     const continuing = !!act && act.playerId === sel.id && !act.over && !act.awaitingDeclaration;
     const adj = E.board.adjacent(sel.pos, target.pos);
+    // Razzle-Dazzle can offer a new ordinary Block after the Blitz's own Block.
+    if (adj && enabled('block') && (!continuing || (act.action === 'blitz' && act.blocksDone > 0))) {
+      app.startDraft('block', { blockTarget: target.id });
+      return true;
+    }
     if (continuing) {
       if (act!.action === 'blitz' && act!.blitzTarget === target.id && enabled('blitz')) {
         app.startDraft('blitz', { blockTarget: target.id });
@@ -779,10 +810,6 @@ export function boot(root: HTMLElement): App {
         return true;
       }
       return false;
-    }
-    if (adj && enabled('block')) {
-      app.startDraft('block', { blockTarget: target.id });
-      return true;
     }
     // Adjacent but a Block cannot be declared (e.g. the player is Prone): a Blitz can still stand up and Block.
     if (adj && enabled('blitz')) return planBlitzOn(sel, target, []);
@@ -888,9 +915,8 @@ export function boot(root: HTMLElement): App {
       }
       if (d.action === 'blitz' && occ && occ.team !== mover.team) {
         const act = g.turn.activation;
-        const continuing = act?.playerId === mover.id && !act.awaitingDeclaration;
-        if (continuing) {
-          if (act?.blitzTarget === occ.id) app.updateDraft({ blockTarget: d.blockTarget === occ.id ? undefined : occ.id });
+        if (act?.playerId === mover.id && act.action === 'blitz' && !act.awaitingDeclaration) {
+          if (act.blitzTarget === occ.id) app.updateDraft({ blockTarget: d.blockTarget === occ.id ? undefined : occ.id });
           else app.toast('A Blitz can only Block its declared target.', 'error');
         } else if (d.blitzTarget === occ.id) {
           app.updateDraft({ blockTarget: d.blockTarget ? undefined : occ.id });
@@ -975,6 +1001,7 @@ export function boot(root: HTMLElement): App {
       app.emit();
       return true;
     }
+    if (undoMatchSetupMove(app)) return true;
     if (currentExercise(app) && !st.lesson.playing) return false;
     if (app.canUndo()) {
       app.set({ modal: { kind: 'undo' } });
@@ -987,6 +1014,7 @@ export function boot(root: HTMLElement): App {
   document.addEventListener('keydown', (ev) => {
     const tag = (ev.target as HTMLElement)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ev.target as HTMLElement)?.isContentEditable) return;
+    const focusedControl = ev.target instanceof Element && ev.target.closest('button, a[href], summary, [role="button"]');
     const m = app.st.modal;
     if (m) {
       if (ev.key === 'Escape') app.set({ modal: null });
@@ -999,7 +1027,7 @@ export function boot(root: HTMLElement): App {
         }
         return;
       }
-      if (ev.key === 'Enter') {
+      if (ev.key === 'Enter' && !focusedControl && !ev.repeat) {
         const yes = document.querySelector('#confirm-yes, #confirm-undo') as HTMLButtonElement | null;
         if (yes) {
           ev.preventDefault();
@@ -1016,24 +1044,26 @@ export function boot(root: HTMLElement): App {
     if ((ev.metaKey || ev.ctrlKey) && (ev.key === 'z' || ev.key === 'Z') && !ev.shiftKey) {
       if (app.st.screen === 'teams' && undoTeamEdit(app)) ev.preventDefault();
       else if (app.st.screen === 'board' && app.st.view === 'setup' && undoEditorDelete(app)) ev.preventDefault();
+      else if (undoMatchSetupMove(app)) ev.preventDefault();
       return;
     }
     if (app.st.screen !== 'board') return;
     if (app.st.ctx.kind === 'replay') {
       const t = ev.target as HTMLElement | null;
       if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
-      if (ev.key === ' ') { ev.preventDefault(); if (!ev.repeat) toggleReplay(app); }
+      if (ev.key === ' ' && !focusedControl) { ev.preventDefault(); if (!ev.repeat) toggleReplay(app); }
       else if (ev.key === 'ArrowRight') { ev.preventDefault(); replayStep(app, 1); }
       else if (ev.key === 'ArrowLeft') { ev.preventDefault(); replayStep(app, -1); }
       return;
     }
     if (!ev.altKey && !ev.metaKey && !ev.ctrlKey && handleDecisionKey(app, ev)) return;
+    if (focusedControl && (ev.key === ' ' || ev.key === 'Enter')) return;
     if (ev.key === ' ' && document.getElementById('computer-pause')) {
       ev.preventDefault();
       if (!ev.repeat) togglePause(app);
       return;
     }
-    // Dice decisions in the tray: Space / Enter keeps the roll (no re-roll); 1-3 pick a block die.
+    // Space keeps the roll; Enter follows the focused decision control.
     const pend = app.game.pending?.request;
     if (pend && !app.playbackActive() && document.querySelector('#tray-decision')) {
       if (pend.type === 'reroll' && pend.context?.kind === 'blockDice' && pend.context?.chooser === 'attacker' && /^[1-9]$/.test(ev.key)) {
@@ -1045,7 +1075,7 @@ export function boot(root: HTMLElement): App {
         }
         return;
       }
-      if ((ev.key === ' ' || ev.key === 'Enter') && pend.type === 'reroll' && pend.options.some((o) => o.id === 'none')) {
+      if (ev.key === ' ' && pend.type === 'reroll' && pend.options.some((o) => o.id === 'none')) {
         ev.preventDefault();
         app.decide(pend, 'none');
         return;
@@ -1086,7 +1116,7 @@ export function boot(root: HTMLElement): App {
       else if (app.st.draft) app.cancelDraft();
       else app.select(null);
     }
-    if (ev.key === 'Enter' && app.st.draft) {
+    if (ev.key === 'Enter' && app.st.draft && !pend) {
       ev.preventDefault();
       if (!ev.repeat) app.confirmNow();
     }
@@ -1113,7 +1143,7 @@ export function boot(root: HTMLElement): App {
     else if (cmd === 'undo') {
       if (app.st.screen === 'teams') undoTeamEdit(app);
       else if (app.st.view === 'setup') undoEditorDelete(app);
-      else if (app.canUndo()) app.requestUndo();
+      else if (!undoMatchSetupMove(app) && app.canUndo()) app.requestUndo();
     }
   };
 

@@ -22,11 +22,13 @@ import { ballDisplacedBy, checkTouchdown } from './ball';
 import { ActionStop, Ctx, IllegalAction } from './context';
 import { goDown } from './injury';
 import { R } from './rules';
+import { resolveCarriedPlacement } from './special';
 import { specialArmour } from './specials';
 import { foulAppearance, targetReactions } from './reactions';
 import { askStar, grantTempSkill, spendStar, STAR_BY_ID, starReady, starRuleRef } from './stars';
-import { hasBall, hasTackleZone, isOpen, label, other, pitchPlayers, playerAt } from './state';
+import { ffbParity, hasBall, hasTackleZone, isOpen, label, other, pitchPlayers, playerAt } from './state';
 import type { Activation, ActionType, Coord, DecisionOption, GameState, Player, SpecialId } from './types';
+import { pitch } from './variant';
 
 export interface StartRuleInfo {
   star: string;
@@ -97,7 +99,7 @@ function candidates(s: GameState, p: Player): Player[] {
       return p.stance === 'standing' && !s.turn.used.blitz ? opps(s, p).filter((q) => q.stance === 'standing' && within(p, q, 3) && neighbours(q.pos as Coord).some((c) => freeSq(s, c) || (!!p.pos && eq(c, p.pos)))) : [];
     case 'grak': {
       const c = s.players.find((q) => q.team === p.team && q.star === 'crumbleberry' && q.location === 'pitch' && q.pos);
-      return c && within(p, c, 1) && !hasBall(s, c) ? [c] : [];
+      return c && within(p, c, 1) && (ffbParity(s, 11) || !hasBall(s, c)) ? [c] : [];
     }
     case 'maple':
       return hasTackleZone(p) ? opps(s, p).filter((q) => q.stance === 'standing' && !!q.pos && !!p.pos && dist(p.pos, q.pos) === 2) : [];
@@ -147,7 +149,7 @@ export function startRuleReason(s: GameState, p: Player, action?: ActionType, sp
       thorsson: 'no Standing opposition player within 3 squares',
       zzharg: 'no Standing opposition player within 3 squares',
       swiftvine: s.turn.used.blitz ? 'the Blitz of this Turn has been used (Furious Outburst counts as the Blitz)' : 'no Standing opposition player within 3 squares',
-      grak: 'Grak is not next to Crumbleberry (who must not hold the ball)',
+      grak: ffbParity(s, 11) ? 'Grak is not next to Crumbleberry' : 'Grak is not next to Crumbleberry (who must not hold the ball)',
       maple: 'no Standing opposition player exactly 2 squares away',
       nobbla: 'no Prone or Stunned opposition player next to Nobbla',
       bilerot: 'no Standing opposition player next to Bilerot',
@@ -226,7 +228,7 @@ export function useStartRule(ctx: Ctx, p: Player, act: Activation, preset: { tar
       if (!q) return;
       s.ball = { kind: 'held', playerId: p.id };
       spendStar(ctx, p, `${label(p)} takes the ball from ${label(q)}, who is Knocked Down (no Turnover).`);
-      goDown(ctx, q, { kind: 'knockedDown', reason: 'Treacherous', noTurnover: true });
+      goDown(ctx, q, { kind: 'knockedDown', reason: 'Treacherous', inflictor: p, noTurnover: true });
       return;
     }
     case 'ivar': {
@@ -278,8 +280,13 @@ export function useStartRule(ctx: Ctx, p: Player, act: Activation, preset: { tar
     }
     case 'grak': {
       const c = candidates(s, p)[0];
+      const current = ffbParity(s, 11);
+      if (current && hasBall(s, c)) {
+        c.carriedBall = true;
+        s.ball = { kind: 'none' };
+      }
       c.location = 'reserves';
-      c.carriedFrom = { ...(c.pos as Coord) };
+      c.carriedFrom = { ...((current ? p.pos : c.pos) as Coord) };
       c.pos = null;
       c.carriedBy = p.id;
       grantTempSkill(p, 'breakTackle', 'activation');
@@ -293,8 +300,8 @@ export function useStartRule(ctx: Ctx, p: Player, act: Activation, preset: { tar
       const n = d6('thorsson', (x) => x >= 3);
       spendStar(ctx, p, `D6 ${n} — ${n >= 3 ? `${label(q)} is Knocked Down` : n === 2 ? 'nothing happens' : `${label(p)} Falls Over`}; his activation ends.`);
       act.over = true;
-      if (n >= 3) goDown(ctx, q, { kind: 'knockedDown', reason: 'Beer Barrel Bash' });
-      else if (n === 1) goDown(ctx, p, { kind: 'fellOver', reason: 'Beer Barrel Bash' });
+      if (n >= 3) goDown(ctx, q, { kind: 'knockedDown', reason: 'Beer Barrel Bash', inflictor: p });
+      else if (n === 1) goDown(ctx, p, { kind: 'fellOver', reason: 'Beer Barrel Bash', inflictor: p });
       checkTouchdown(ctx, false);
       throw new ActionStop('beer barrel bash');
     }
@@ -310,7 +317,7 @@ export function useStartRule(ctx: Ctx, p: Player, act: Activation, preset: { tar
       } else if (n === 1) hit = p;
       spendStar(ctx, p, `D6 ${n} — ${label(hit)} is hit: an Armour Roll; his activation ends.`);
       act.over = true;
-      specialArmour(ctx, hit, 0, "Blastin' Solves Everything", rl);
+      specialArmour(ctx, hit, 0, "Blastin' Solves Everything", rl, undefined, undefined, p);
       checkTouchdown(ctx, false);
       throw new ActionStop('blastin');
     }
@@ -356,22 +363,36 @@ export function setDownCarried(ctx: Ctx, grak: Player): void {
   const s = ctx.s;
   const c = s.players.find((q) => q.carriedBy === grak.id);
   if (!c) return;
+  const current = ffbParity(s, 11);
+  const held = current && c.carriedBall === true;
+  c.carriedBall = undefined;
   c.carriedBy = undefined;
   const from = c.carriedFrom;
   c.carriedFrom = undefined;
   const rl = starRuleRef(STAR_BY_ID.grak);
   const at = grak.location === 'pitch' && grak.pos ? grak.pos : from;
-  const squares = at ? neighbours(at).filter((x) => inBounds(x) && !playerAt(s, x)) : [];
+  const adjacentSquares = at ? neighbours(at).filter(inBounds) : [];
+  const squares = adjacentSquares.filter((x) => !playerAt(s, x));
   if (!squares.length) {
+    if (current && at) {
+      const { w, h } = pitch();
+      const off = at.x === 0 ? { x: -1, y: at.y } : at.x === w - 1 ? { x: w, y: at.y } :
+        at.y === 0 ? { x: at.x, y: -1 } : at.y === h - 1 ? { x: at.x, y: h } : undefined;
+      const occupied = off ? at : pickSquare(ctx, grak, 'every square is occupied. Where is Crumbleberry dropped?', adjacentSquares) ?? adjacentSquares[0];
+      resolveCarriedPlacement(ctx, c, occupied, held, off);
+      return;
+    }
     ctx.emit('status', `No free square next to Grak: Crumbleberry goes to the Reserves Box.`, rl, { playerId: c.id });
     return;
   }
   const to = pickSquare(ctx, grak, 'where is Crumbleberry set down (next to Grak)?', squares) ?? squares[0];
   c.location = 'pitch';
   c.pos = { ...to };
-  c.stance = 'standing';
+  if (!current) c.stance = 'standing';
+  if (held) s.ball = { kind: 'held', playerId: c.id };
   ctx.emit('move', `Crumbleberry is set down in ${fmt(to)} (I'll Carry You).`, rl, { playerId: c.id, to });
-  ballDisplacedBy(ctx, c);
+  if (held) checkTouchdown(ctx, false);
+  else ballDisplacedBy(ctx, c);
 }
 
 /**

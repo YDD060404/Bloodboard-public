@@ -7,7 +7,7 @@
 import { adjacent, add, eq, facingDirection, FACING_LABEL, fmt, inBounds, passRange, RANGE_LABEL, type PassRange } from './board';
 import { performTargetedSpecial, rerollTemplateDie } from './specials';
 import { awardSpp } from './spp';
-import { ballDisplacedBy, bounce, checkTouchdown, disturbingPresenceMods, scatterPath, throwIn } from './ball';
+import { ballDisplacedBy, bounce, checkTouchdown, disturbingPresenceMods, rollScatter, scatterPath, throwIn } from './ball';
 import { ActionStop, Ctx, IllegalAction, type Mod } from './context';
 import { passingGrade } from './dice';
 import { crowdInjury, goDown, injuryRoll } from './injury';
@@ -173,7 +173,7 @@ export function performThrowTeamMate(ctx: Ctx, p: Player, thrownId: string, targ
     // Kick Team-mate: a Fumbled Throw is an Injury Roll for the kicked team-mate (p.130).
     ctx.emit('status', `Fumbled kick! ${label(thrown)} is hurt instead of flying.`, KTM_RULE, { playerId: thrown.id });
     const at = { ...(thrown.pos as Coord) };
-    injuryRoll(ctx, thrown, [], false, { stunnedAsKO: true });
+    injuryRoll(ctx, thrown, [], false, { stunnedAsKO: true, inflictor: ffbParity(s, 21) ? p : undefined });
     if (carried && (thrown.location !== 'pitch' || thrown.stance !== 'standing')) {
       s.ball = { kind: 'ground', pos: at };
       ctx.emit('ball', `The ball bounces from ${fmt(at)}.`, R.scatter);
@@ -201,7 +201,7 @@ export function performThrowTeamMate(ctx: Ctx, p: Player, thrownId: string, targ
   } else if ((!checkFlightStance || !wasDown) && (swooped = swoopChoice(ctx, thrown, target))) {
     flight = swoopFlight(ctx, thrown, target, swooped);
   } else {
-    const r = ctx.roll({ dice: [8, 8, 8], interpret: (faces) => scatterPath(target, faces), cacheKey: `scatter3|${target.x},${target.y}` });
+    const r = rollScatter(ctx, target, 3);
     flight = r.value;
     ctx.emit(
       'move',
@@ -217,7 +217,7 @@ export function performThrowTeamMate(ctx: Ctx, p: Player, thrownId: string, targ
   // Deeproot Strongbranch's Reliable (p.197): after his Fumbled Throw the thrown player Bounces as normal but lands safely.
   const reliable = quality === 'fumble' && p.star === 'deeproot' && !kick;
   if (reliable) ctx.emit('status', `Reliable (Deeproot Strongbranch): ${label(thrown)} bounces but will land safely.`, { page: 197, title: 'Deeproot Strongbranch: Reliable' }, { playerId: p.id, star: 'deeproot' });
-  const landed = land(ctx, thrown, flight, landMods, wasDown, carried, 0, !!swooped, reliable, kicker);
+  const landed = land(ctx, thrown, flight, landMods, wasDown, carried, 0, !!swooped, reliable, { thrower: p, kicker });
   // Star Player Points (p.96): a Superb Throw landed safely (thrower), any safe landing (thrown player).
   if (landed) {
     awardSpp(ctx, thrown, 'landing');
@@ -299,8 +299,9 @@ function intoCrowd(ctx: Ctx, thrown: Player, last: Coord, off: Coord, carried: b
 }
 
 /** Returns true if the thrown player landed safely on their feet. */
-function land(ctx: Ctx, thrown: Player, flight: Flight, landMods: Mod[], wasDown: boolean, carried: boolean, depth: number, swooped: boolean, safe: boolean, kicker?: Player): boolean {
+function land(ctx: Ctx, thrown: Player, flight: Flight, landMods: Mod[], wasDown: boolean, carried: boolean, depth: number, swooped: boolean, safe: boolean, source: { thrower?: Player; kicker?: Player; carriedPlacement?: boolean }): boolean {
   const s = ctx.s;
+  const { kicker, carriedPlacement } = source;
   if (depth > 60) throw new Error('Throw Team-mate landing did not terminate');
   if ('off' in flight) {
     intoCrowd(ctx, thrown, flight.last, flight.off, carried);
@@ -314,10 +315,10 @@ function land(ctx: Ctx, thrown: Player, flight: Flight, landMods: Mod[], wasDown
     const wasStunned = occ.stance === 'stunned';
     // Lethal Flight (p.130): +1 to the Armour or Injury Roll of an opposition player it crash-lands on, and the Casualty is theirs.
     const opponent = occ.team !== thrown.team;
-    const lf = opponent && (!ffbParity(s, 4) || !wasDown) && hasSkill(thrown, 'lethalFlight') && !gated('lethalFlight') ? thrown : undefined;
+    const lf = opponent && !carriedPlacement && (!ffbParity(s, 4) || !wasDown) && hasSkill(thrown, 'lethalFlight') && !gated('lethalFlight') ? thrown : undefined;
     const vi = opponent ? kicker : undefined;
     const credit = lf && vi ? [lf, vi] : lf ?? vi;
-    goDown(ctx, occ, { kind: 'knockedDown', reason: 'crash-landed on by a thrown player', lethalFlight: lf, credit });
+    goDown(ctx, occ, { kind: 'knockedDown', reason: 'crash-landed on by a thrown player', inflictor: ffbParity(s, 21) ? lf ?? vi : thrown, lethalFlight: lf, credit });
     if (wasStunned && occ.location === 'pitch' && occ.stance === 'prone') occ.stance = 'stunned';
     const r = ctx.roll({ dice: [8], interpret: ([d]) => scatterPath(sq, [d]), cacheKey: `bounce|${sq.x},${sq.y}` });
     const next = r.value;
@@ -327,14 +328,14 @@ function land(ctx: Ctx, thrown: Player, flight: Flight, landMods: Mod[], wasDown
       return false;
     }
     if (playerAt(s, next.land)) {
-      return land(ctx, thrown, next, landMods, wasDown, carried, depth + 1, swooped, safe, kicker);
+      return land(ctx, thrown, next, landMods, wasDown, carried, depth + 1, swooped, safe, source);
     }
     place(thrown, next.land);
-    goDown(ctx, thrown, { kind: 'fellOver', reason: 'crash landing' });
-    if (carried) ctx.setTurnover(`${label(thrown)} was thrown with the ball and did not land safely`, TTM_LAND_RULE);
-    return false;
+    if (carriedPlacement && carried) s.ball = { kind: 'held', playerId: thrown.id };
+    return failedLanding(ctx, thrown, carried, 'crash landing', source.thrower);
   }
   place(thrown, sq);
+  if (carriedPlacement && carried) s.ball = { kind: 'held', playerId: thrown.id };
   if (safe) {
     thrown.stance = 'standing';
     thrown.distracted = false;
@@ -368,14 +369,43 @@ function land(ctx: Ctx, thrown: Player, flight: Flight, landMods: Mod[], wasDown
     if (carried) checkTouchdown(ctx, false);
     return true;
   }
-  goDown(ctx, thrown, { kind: 'fellOver', reason: 'failed to land' });
-  if (carried) ctx.setTurnover(`${label(thrown)} was thrown with the ball and did not land safely`, TTM_LAND_RULE);
+  return failedLanding(ctx, thrown, carried, 'failed to land', source.thrower);
+}
+
+function failedLanding(ctx: Ctx, thrown: Player, carried: boolean, reason: string, thrower?: Player): false {
+  const fall = goDown(ctx, thrown, { kind: 'fellOver', reason, inflictor: ffbParity(ctx.s, 21) ? thrower : undefined });
+  if (fall.avoided && ffbParity(ctx.s, 10)) {
+    // Steady Footing prevents the fall and its consequences. The Landing Test
+    // still failed, so it does not earn the points for a successful Landing.
+    if (carried) checkTouchdown(ctx, false);
+    else ballDisplacedBy(ctx, thrown);
+  } else if (carried) {
+    ctx.setTurnover(`${label(thrown)} was thrown with the ball and did not land safely`, TTM_LAND_RULE);
+  }
   return false;
 }
 
 function place(p: Player, sq: Coord): void {
   p.location = 'pitch';
   p.pos = { ...sq };
+}
+
+/** I'll Carry You when all set-down squares are occupied, following FUMBBL's default rule. */
+export function resolveCarriedPlacement(ctx: Ctx, player: Player, from: Coord, hasPossession: boolean, off?: Coord): void {
+  if (off) {
+    intoCrowd(ctx, player, from, off, hasPossession);
+    return;
+  }
+  const hit = playerAt(ctx.s, from);
+  if (hit) {
+    const wasStunned = hit.stance === 'stunned';
+    const down = goDown(ctx, hit, { kind: 'knockedDown', reason: 'Crumbleberry was placed on this occupied square', inflictor: player });
+    if (wasStunned && hit.location === 'pitch' && hit.stance === 'prone') hit.stance = 'stunned';
+    if (!down.avoided && hit.team === player.team) ctx.setTurnover('Crumbleberry was dropped onto a team-mate', TTM_LAND_RULE);
+  }
+  const { faces, value: flight } = ctx.roll({ dice: [8], interpret: ([d]) => scatterPath(from, [d]), cacheKey: `bounce|${from.x},${from.y}` });
+  ctx.emit('move', `${label(player)} bounces from ${fmt(from)} (D8 ${faces[0]}) ${'land' in flight ? `to ${fmt(flight.land)}` : 'off the pitch'}.`, R.scatter, { thrown: player.id });
+  land(ctx, player, flight, [], player.stance !== 'standing' || player.distracted, hasPossession, 0, false, false, { carriedPlacement: true });
 }
 
 // ---------------------------------------------------------------------------

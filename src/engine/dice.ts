@@ -238,11 +238,16 @@ export class ScriptedDice implements DiceSource {
   private i = 0;
   constructor(private faces: number[]) {}
   roll<T>(spec: RollSpec<T>): RollResult<T> {
-    const faces = spec.dice.map(() => {
-      if (this.i >= this.faces.length) throw new Error('ScriptedDice exhausted');
-      return this.faces[this.i++];
+    if (this.i + spec.dice.length > this.faces.length) throw new Error('ScriptedDice exhausted');
+    const faces = spec.dice.map((sides, offset) => {
+      const face = this.faces[this.i + offset];
+      if (!Number.isInteger(face) || face < 1 || face > sides)
+        throw new Error(`ScriptedDice: face ${face} at draw ${this.i + offset + 1} is invalid for a D${sides}.`);
+      return face;
     });
-    return { faces, value: spec.interpret(faces) };
+    const value = spec.interpret(faces);
+    this.i += faces.length;
+    return { faces, value };
   }
   get used(): number {
     return this.i;

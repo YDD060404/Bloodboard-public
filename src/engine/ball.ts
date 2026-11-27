@@ -113,6 +113,7 @@ function divingCatch(ctx: Ctx, sq: Coord, kind: ArrivalKind, first?: TeamId, all
 }
 
 export function checkTouchdown(ctx: Ctx, stopNow: boolean): boolean {
+  if (ctx.multipleBlock) return false;
   if (ctx.touchdown) {
     if (stopNow) throw new ActionStop('touchdown');
     return true;
@@ -125,8 +126,8 @@ export function checkTouchdown(ctx: Ctx, stopNow: boolean): boolean {
   ctx.touchdown = { team: h.team, playerId: h.id };
   awardSpp(ctx, h, 'touchdown');
   ctx.s.teams[h.team].score += 1;
-  const during = ctx.s.turn.active;
-  ctx.emit('touchdown', `TOUCHDOWN! ${label(h)} scores for ${ctx.s.teams[h.team].name}.`, h.team === during ? R.touchdown : R.tdOpponentTurn, { team: h.team, playerId: h.id });
+  const during = ffbParity(ctx.s, 8) && ctx.s.phase === 'kickoff' ? null : ctx.s.turn.active;
+  ctx.emit('touchdown', `TOUCHDOWN! ${label(h)} scores for ${ctx.s.teams[h.team].name}.`, during && h.team !== during ? R.tdOpponentTurn : R.touchdown, { team: h.team, playerId: h.id });
   // Count Luthor von Drakenborg's Star of the Show (p.197): once per game, his Touchdown gives a Team Re-roll for the next Drive.
   if (starReady(ctx.s, h, 'luthor')) {
     const t = ctx.s.teams[h.team];
@@ -158,11 +159,21 @@ export function ballArrives(ctx: Ctx, sq: Coord, kind: ArrivalKind): boolean {
 }
 
 export function bounce(ctx: Ctx, from: Coord): void {
+  if (ctx.multipleBlock) {
+    ctx.multipleBlock.ball = () => bounce(ctx, from);
+    ctx.s.ball = { kind: 'none' };
+    return;
+  }
   if (ctx.mode === 'plan') return planChain(ctx, { t: 'bounce', from });
   execBounce(ctx, from, 0);
 }
 
 export function throwIn(ctx: Ctx, last: Coord, off: Coord): void {
+  if (ctx.multipleBlock) {
+    ctx.multipleBlock.ball = () => throwIn(ctx, last, off);
+    ctx.s.ball = { kind: 'none' };
+    return;
+  }
   if (ctx.mode === 'plan') return planChain(ctx, { t: 'throwIn', last, off });
   execThrowIn(ctx, last, off, 0);
 }
@@ -265,13 +276,28 @@ function execBounce(ctx: Ctx, from: Coord, depth: number): void {
   execArrive(ctx, to, 'bounce', depth + 1);
 }
 
+/** Ordinary scatter has no decision between steps. Planning can group equivalent paths. */
+export function rollScatter(ctx: Ctx, from: Coord, n: number): { faces: number[]; value: ScatterResult } {
+  if (ctx.mode === 'plan' || !ffbParity(ctx.s, 17)) {
+    return ctx.roll({
+      dice: Array.from({ length: n }, () => 8),
+      interpret: (faces) => scatterPath(from, faces),
+      cacheKey: `scatter${n}|${from.x},${from.y}`,
+    });
+  }
+  const faces: number[] = [];
+  let value: ScatterResult = { land: from };
+  while (faces.length < n && 'land' in value) {
+    const face = ctx.roll({ dice: [8], interpret: ([d]) => d }).value;
+    faces.push(face);
+    value = scatterPath(value.land, [face]);
+  }
+  return { faces, value };
+}
+
 /** Scatter (n) from a square (p.34). Stops when the ball leaves the pitch. */
 export function scatter(ctx: Ctx, from: Coord, n: number, why: string): ScatterResult {
-  const r = ctx.roll({
-    dice: Array.from({ length: n }, () => 8),
-    interpret: (faces) => scatterPath(from, faces),
-    cacheKey: `scatter${n}|${from.x},${from.y}`,
-  });
+  const r = rollScatter(ctx, from, n);
   ctx.emit('ball', `${why}: Scatter (${n}) from ${fmt(from)} — D8 ${r.faces.join(', ')} → ${'land' in r.value ? fmt(r.value.land) : `out of the pitch after ${fmt(r.value.last)}`}.`, R.scatter, { d8: r.faces, result: r.value });
   return r.value;
 }
@@ -392,6 +418,9 @@ function boardKey(s: GameState): string {
     s.variant ?? '',
     s.rulesEdition ?? 'legacy',
     ffbParity(s, 4),
+    ffbParity(s, 13),
+    ffbParity(s, 16),
+    s.phase === 'kickoff',
     s.match?.half ?? s.turn.half,
     s.match?.drive ?? 0,
     s.teams.A.turn,
@@ -487,17 +516,8 @@ export function solveBallChain(s: GameState, start: ChainStart, policy: { useSki
     const isActive = p.team === s.turn.active;
     const lonerX = lonerValue(p);
     const lonerP = lonerX ? d6AtLeastW(lonerX, testWeights(s, p.team, (f) => f >= lonerX)) : 1;
-    const reroll = (m: number, rr: RR) => {
-      if (policy.useSkillRerolls && canUse(p, 'catch')) return settle(m, rr, toBounce);
-      if (policy.useSkillRerolls && starRr && !rrUsed(rr, starTag)) return settle(m, rrWith(rr, starTag), toBounce);
-      if (policy.usePro && !!act && act.playerId === p.id && !rr.pro && canUse(p, 'pro')) {
-        const r2 = { ...rr, pro: true };
-        const proP = d6AtLeastW(3, testWeights(s, p.team, (f) => f >= 3));
-        settle(m * proP, r2, toBounce);
-        return toBounce(m * (1 - proP), r2);
-      }
-      if (policy.useSkillRerolls && p.veteran === 'ready' && !rrUsed(rr, `v:${p.id}`)) return settle(m, rrWith(rr, `v:${p.id}`), toBounce);
-      if (!isActive || !policy.useTeamRerolls) return toBounce(m, rr);
+    const teamReroll = (m: number, rr: RR, retry: (mass: number, resources: RR) => void) => {
+      if (!isActive || !policy.useTeamRerolls || (ffbParity(s, 16) && s.phase === 'kickoff')) return toBounce(m, rr);
       if (rr.team > 0) {
         const branches: Array<{ q: number; rr: RR }> =
           captainP > 0
@@ -507,15 +527,21 @@ export function solveBallChain(s: GameState, start: ChainStart, policy: { useSki
               ]
             : [{ q: 1, rr: { ...rr, team: rr.team - 1 } }];
         for (const b of branches) {
-          settle(m * b.q * lonerP, b.rr, toBounce);
+          retry(m * b.q * lonerP, b.rr);
           toBounce(m * b.q * (1 - lonerP), b.rr);
         }
         return;
       }
       if (rr.leader && leaderOk) {
         const r2 = { ...rr, leader: false };
-        settle(m * lonerP, r2, toBounce);
-        return toBounce(m * (1 - lonerP), r2);
+        const free = ffbParity(s, 13) ? captainP : 0;
+        if (free > 0) {
+          const kept = { ...rr, free: (rr.free ?? 0) + 1 };
+          retry(m * free * lonerP, kept);
+          toBounce(m * free * (1 - lonerP), kept);
+        }
+        retry(m * (1 - free) * lonerP, r2);
+        return toBounce(m * (1 - free) * (1 - lonerP), r2);
       }
       if (rr.mascot) {
         // Team Mascot (p.144): 4+ first — otherwise it is lost for the half (no other re-roll is left here).
@@ -525,14 +551,33 @@ export function solveBallChain(s: GameState, start: ChainStart, policy: { useSki
         const free = faq2026(s) ? captainP : 0;
         const rFree = { ...rr, mascot: true };
         if (free > 0) {
-          settle(m * mascotP * free * lonerP, rFree, toBounce);
+          retry(m * mascotP * free * lonerP, rFree);
           toBounce(m * mascotP * free * (1 - lonerP), rFree);
         }
-        settle(m * mascotP * (1 - free) * lonerP, r2, toBounce);
+        retry(m * mascotP * (1 - free) * lonerP, r2);
         toBounce(m * mascotP * (1 - free) * (1 - lonerP), r2);
         return toBounce(m * (1 - mascotP), r2);
       }
       toBounce(m, rr);
+    };
+    const retryCatch = (m: number, rr: RR) => settle(m, rr, toBounce);
+    const reroll = (m: number, rr: RR) => {
+      if (policy.useSkillRerolls && canUse(p, 'catch')) return retryCatch(m, rr);
+      if (policy.useSkillRerolls && starRr && !rrUsed(rr, starTag)) return retryCatch(m, rrWith(rr, starTag));
+      if (policy.usePro && !!act && act.playerId === p.id && !rr.pro && canUse(p, 'pro')) {
+        const r2 = { ...rr, pro: true };
+        const proP = d6AtLeastW(3, testWeights(s, p.team, (f) => f >= 3));
+        retryCatch(m * proP, r2);
+        const failed = m * (1 - proP);
+        if (!ffbParity(s, 16)) return toBounce(failed, r2);
+        // The Team Re-roll retries Pro itself; the original catch die may be re-rolled just once.
+        return teamReroll(failed, r2, (mass, resources) => {
+          retryCatch(mass * proP, resources);
+          toBounce(mass * (1 - proP), resources);
+        });
+      }
+      if (policy.useSkillRerolls && p.veteran === 'ready' && !rrUsed(rr, `v:${p.id}`)) return retryCatch(m, rrWith(rr, `v:${p.id}`));
+      return teamReroll(m, rr, retryCatch);
     };
     settle(1, st.rr, reroll);
     return out;
@@ -852,9 +897,8 @@ function planChain(ctx: Ctx, start: ChainStart): void {
 }
 
 // ---------------------------------------------------------------------------
-// Barik Farblast's Blast It! (p.195): after his Hail Mary Pass scatters, any of the three D8 may be re-rolled.
-// The previews and the computer choose the re-roll that gives his team the best chance of ending the ball chain
-// holding the ball (exact chain probabilities); the previews then branch over the resulting landing distribution.
+// Barik Farblast's Blast It! (p.195). The previews and the computer value each landing by the
+// chance his team ends the ball chain holding it. Games through revision 16 showed all three D8 together.
 // ---------------------------------------------------------------------------
 
 type ChainPolicy = { useSkillRerolls: boolean; usePro: boolean; useTeamRerolls: boolean };
@@ -936,14 +980,10 @@ export function blastItBest(s: GameState, barik: Player, target: Coord, faces: n
   return { choice: b0.choice, ev: b0.ev, keep: t.T[t.idx(a, b, c)] };
 }
 
-const blastCache = new Map<string, Array<{ key: string; p: number; value: ScatterResult }>>();
+type BlastLanding = { key: string; p: number; value: ScatterResult };
+type BlastDecision = { choice: 'keep' | 'reroll'; ev: number; keep: number };
 
-/** Exact distribution of where Barik's Hail Mary comes down when Blast It! is used as blastItBest chooses. */
-export function blastItOutcomes(s: GameState, barik: Player, target: Coord, policy: ChainPolicy): Array<{ key: string; p: number; value: ScatterResult }> {
-  const tm = s.teams[s.turn.active];
-  const ck = `${boardKey(s)}|${barik.id}|${target.x},${target.y}|${tm.rerolls},${tm.leaderReroll ? 1 : 0},${tm.mascotReroll ? 1 : 0},${s.turn.activation?.proUsed ? 1 : 0}|${policy.useSkillRerolls ? 1 : 0}${policy.usePro ? 1 : 0}${policy.useTeamRerolls ? 1 : 0}`;
-  const cached = blastCache.get(ck);
-  if (cached) return cached;
+function legacyBlastOutcomes(s: GameState, barik: Player, target: Coord, policy: ChainPolicy): BlastLanding[] {
   const t = blastTables(target, blastValue(s, barik, policy));
   const W = new Float64Array(512);
   for (let a = 0; a < 8; a++)
@@ -964,7 +1004,71 @@ export function blastItOutcomes(s: GameState, barik: Player, target: Coord, poli
     if (e) e.p += W[n];
     else agg.set(k, { key: k, p: W[n], value: r });
   }
-  const out = [...agg.values()].sort((a, b) => (a.key < b.key ? -1 : 1));
+  return [...agg.values()].sort((a, b) => (a.key < b.key ? -1 : 1));
+}
+
+interface BlastStep {
+  decisions: BlastDecision[];
+  targets: ScatterResult[];
+  expected: number;
+}
+
+/** Price each of the eight visible directions, assuming optimal play on the remaining, still-hidden dice. */
+function blastSteps(value: (r: ScatterResult) => number) {
+  const memo = new Map<string, BlastStep>();
+  function step(from: Coord, remaining: number): BlastStep {
+    const key = `${from.x},${from.y}:${remaining}`;
+    const cached = memo.get(key);
+    if (cached) return cached;
+    const targets = Array.from({ length: 8 }, (_, i) => scatterPath(from, [i + 1]));
+    const keepValues = targets.map((r) => remaining && 'land' in r ? step(r.land, remaining - 1).expected : value(r));
+    const replace = keepValues.reduce((sum, v) => sum + v, 0) / 8;
+    const decisions: BlastDecision[] = keepValues.map((keep) => replace > keep + 1e-12
+      ? { choice: 'reroll', keep, ev: replace } : { choice: 'keep', keep, ev: keep });
+    const result = { decisions, targets, expected: decisions.reduce((sum, decision) => sum + decision.ev, 0) / 8 };
+    memo.set(key, result);
+    return result;
+  }
+  return step;
+}
+
+/** The current D8 is visible. Its replacement is binding; remaining counts only later scatter dice. */
+export function blastItStepBest(s: GameState, barik: Player, from: Coord, face: number, remaining: number, policy: ChainPolicy): BlastDecision {
+  return blastSteps(blastValue(s, barik, policy))(from, remaining).decisions[face - 1];
+}
+
+function sequentialBlastOutcomes(s: GameState, barik: Player, target: Coord, policy: ChainPolicy): BlastLanding[] {
+  const step = blastSteps(blastValue(s, barik, policy));
+  const landed = new Map<string, BlastLanding>();
+  function visit(from: Coord, remaining: number, mass: number): void {
+    const { targets, decisions } = step(from, remaining);
+    // Each rejected face contributes its 1/8 mass uniformly to all eight binding replacements.
+    const replacementMass = mass * decisions.filter((d) => d.choice === 'reroll').length / 64;
+    targets.forEach((value, i) => {
+      const p = replacementMass + (decisions[i].choice === 'keep' ? mass / 8 : 0);
+      if (!p) return;
+      if (remaining && 'land' in value) return visit(value.land, remaining - 1, p);
+      const key = scatterKey(value);
+      const previous = landed.get(key);
+      if (previous) previous.p += p;
+      else landed.set(key, { key, value, p });
+    });
+  }
+  visit(target, 2, 1);
+  return [...landed.values()].sort((a, b) => (a.key < b.key ? -1 : 1));
+}
+
+const blastCache = new Map<string, BlastLanding[]>();
+
+/** Landing distribution with the best decisions for the match's rules revision. */
+export function blastItOutcomes(s: GameState, barik: Player, target: Coord, policy: ChainPolicy): BlastLanding[] {
+  const tm = s.teams[s.turn.active];
+  const current = ffbParity(s, 17);
+  const difficulty = s.match?.options.difficulty;
+  const ck = `${boardKey(s)}|${current}|${barik.id}|${target.x},${target.y}|${tm.rerolls},${tm.leaderReroll ? 1 : 0},${tm.mascotReroll ? 1 : 0},${s.turn.activation?.proUsed ? 1 : 0}|${policy.useSkillRerolls ? 1 : 0}${policy.usePro ? 1 : 0}${policy.useTeamRerolls ? 1 : 0}|${difficulty?.player},${difficulty?.computer},${s.match?.options.computer?.team}`;
+  const cached = blastCache.get(ck);
+  if (cached) return cached;
+  const out = current ? sequentialBlastOutcomes(s, barik, target, policy) : legacyBlastOutcomes(s, barik, target, policy);
   if (blastCache.size > 200) blastCache.clear();
   blastCache.set(ck, out);
   return out;

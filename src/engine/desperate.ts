@@ -224,9 +224,11 @@ export function askBananaSkin(ctx: Ctx, p: Player, from: Coord): boolean {
 
 /** Razzle-Dazzle: the Actions that contain a Move Action (two of them cannot be declared together). */
 const HAS_MOVE: ActionType[] = ['move', 'blitz', 'pass', 'handoff', 'secure', 'foul', 'ttm'];
-export function razzlePairReason(first: ActionType, second: ActionType): string | null {
-  if (first === second) return 'Razzle-Dazzle: not the same Action twice.';
-  if (HAS_MOVE.includes(first) && HAS_MOVE.includes(second)) return 'Razzle-Dazzle: not two Actions that both contain a Move Action.';
-  if (first === 'special' || second === 'special') return 'Razzle-Dazzle: Special Actions are not combined in this version.';
+export function razzlePairReason(first: ActionType, second: ActionType, specials?: { first?: { id: string; move: boolean }; second?: { id: string; move: boolean } }): string | null {
+  if (first === second && (first !== 'special' || !specials?.first || !specials.second || specials.first.id === specials.second.id)) return 'Razzle-Dazzle: not the same Action twice.';
+  const firstMoves = first === 'special' ? specials?.first?.move : HAS_MOVE.includes(first);
+  const secondMoves = second === 'special' ? specials?.second?.move : HAS_MOVE.includes(second);
+  if (firstMoves && secondMoves) return 'Razzle-Dazzle: not two Actions that both contain a Move Action.';
+  if ((first === 'special' && !specials?.first) || (second === 'special' && !specials?.second)) return 'Razzle-Dazzle: Special Actions are not combined in this version.';
   return null;
 }

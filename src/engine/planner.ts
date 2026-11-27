@@ -4,13 +4,13 @@ import { runInput } from './actions';
 import { eq, fmt, passRange, RANGE_LABEL } from './board';
 import { blockFaceValue } from './block';
 import { Ctx, DEFAULT_POLICY, IllegalAction, NeedDecision, difficultyFactors, outcomeFactor, testWeights, type Policy, type PolicyDecider, type StepRecord } from './context';
-import { BLOCK_FACE_LABEL, BLOCK_FACE_P, EnumDice, PruneSignal, TraceDice, d6AtLeastW, d6Success, d6SuccessProbW, groupOutcomes, type BlockFace, type ChoiceOutcome, type DiceSource, type EnumFrame, type RollResult, type RollSpec } from './dice';
+import { BLOCK_FACE_LABEL, BLOCK_FACE_P, EnumDice, PruneSignal, TraceDice, d6AtLeastW, d6Success, groupOutcomes, type BlockFace, type ChoiceOutcome, type DiceSource, type EnumFrame, type RollResult, type RollSpec } from './dice';
 import { starReady, starTestBonus } from './stars';
 import { wizardReason } from './wizard';
 import { biteTargetAdjacent } from './traits';
 import { isMatchInput, matchInputReason } from './match';
 import { inputShapeReason } from './inputShape';
-import { interceptMods, interceptors, passInfo, passOutcome } from './pass';
+import { interceptMods, interceptors, passOutcome } from './pass';
 import { modSum } from './roll';
 import { canUse, cloneState, ffbParity, findPlayer, getPlayer, hasBall, hasSkill, label, markersOf } from './state';
 import type { ActionInput, Coord, DecisionRequest, GameEvent, GameState, Player, PlayerActionInput, TeamId } from './types';
@@ -81,6 +81,8 @@ export interface PassAnalysis {
   pAccurate: number;
   pInaccurate: number;
   pFumble: number;
+  /** A natural 1 kept by Safe Pass, under the preview's decision policy. */
+  pSafePass?: number;
   interceptorsIfAccurate: { id: string; label: string; p: number }[];
   hailMary: boolean;
 }
@@ -295,6 +297,11 @@ export function makeDecider(policy: Policy) {
         }) ?? 'none';
       case 'safePairOfHands':
         return ids[0];
+      case 'regenReroll':
+        for (const helper of ['mortuaryAssistant', 'plagueDoctor']) if (has(helper)) return helper;
+        if (policy.useSkillRerolls && has('star')) return 'star';
+        if (policy.useTeamRerolls) return ['team', 'leader', 'mascot'].find(has) ?? 'no';
+        return 'no';
       case 'starRule':
         // Barik Farblast's Blast It!: the re-roll computed with the exact ball chains (ball.ts blastItBest).
         if (req.context?.star === 'barik' && typeof req.context.best === 'string' && has(req.context.best)) return req.context.best;
@@ -664,8 +671,9 @@ function preflight(state: GameState, base: GameState, input: ActionInput): strin
 }
 
 /** Run the planned-success trace (no RNG). Throws nothing: illegal inputs come back as errors. */
-function trace(base: GameState, input: ActionInput, policy: Policy): { errors: string[]; ctx: Ctx } {
+function trace(base: GameState, input: ActionInput, policy: Policy, inspectStep?: (ctx: Ctx, step: StepRecord) => void): { errors: string[]; ctx: Ctx } {
   const ctx = new Ctx(cloneState(base), new TraceDice(), 'plan', [], policy, makeDecider(policy));
+  if (inspectStep) ctx.inspectStep = (step) => inspectStep(ctx, step);
   try {
     runInput(ctx, input, { preview: true });
   } catch (e) {
@@ -741,7 +749,13 @@ export function planAction(state: GameState, input: ActionInput, options: PlanOp
 
   // 1) Trace: the planned-success path (validation + step list).
   const policy: Policy = { ...DEFAULT_POLICY, followUp: opts.followUp };
-  const tr = trace(base, input, policy);
+  let passing: PassAnalysis | undefined;
+  const inspectPass = input.kind === 'playerAction' && input.action === 'pass' && input.passTarget
+    ? (ctx: Ctx, step: StepRecord) => {
+        if (!passing && step.kind === 'pass' && step.playerId === input.playerId) passing = passPreview(ctx, input, step);
+      }
+    : undefined;
+  const tr = trace(base, input, policy, inspectPass);
   if (tr.errors.length) {
     res.errors = tr.errors;
     return res;
@@ -749,6 +763,7 @@ export function planAction(state: GameState, input: ActionInput, options: PlanOp
   const traceCtx = tr.ctx;
   res.steps = traceCtx.steps;
   res.traceEvents = traceCtx.events;
+  if (passing) res.pass = passing;
   if (input.kind === 'playerAction') {
     const p = findPlayer(traceCtx.s, input.playerId);
     if (p?.pos) res.finalSquare = p.pos;
@@ -758,12 +773,12 @@ export function planAction(state: GameState, input: ActionInput, options: PlanOp
       const def = findPlayer(base, (bstep.extra?.defenderId as string) ?? '');
       if (def) res.block = blockAnalysis(base, bstep, att, def, input.action === 'blitz');
     }
-    if (input.action === 'pass' && input.passTarget) res.pass = passPreview(base, traceCtx, input);
   }
 
   // 2) Exact enumeration with and without Team Re-rolls.
   res.withTeamRerolls = summarise(base, input, { ...policy, useTeamRerolls: true }, opts);
-  const trAvail = base.teams[base.turn.active].rerolls > 0 || base.teams[base.turn.active].leaderReroll;
+  const activeTeam = base.teams[base.turn.active];
+  const trAvail = activeTeam.rerolls > 0 || activeTeam.leaderReroll || activeTeam.mascotReroll;
   res.withoutTeamRerolls = trAvail ? summarise(base, input, { ...policy, useTeamRerolls: false }, opts) : res.withTeamRerolls;
   res.assumptions = POLICY_ASSUMPTIONS.slice();
   if (!opts.followUp) res.assumptions.push('Follow-up: you do not follow up after a push.');
@@ -777,49 +792,43 @@ export function planAction(state: GameState, input: ActionInput, options: PlanOp
   return res;
 }
 
-function passPreview(base: GameState, traceCtx: Ctx, input: PlayerActionInput): PassAnalysis | undefined {
-  // Use the thrower's square at the end of the planned move (from the trace).
-  const p = findPlayer(traceCtx.s, input.playerId);
-  if (!p?.pos || !input.passTarget || p.pa === null) return undefined;
-  const ctx = new Ctx(cloneState(traceCtx.s), new TraceDice(), 'plan', [], DEFAULT_POLICY, null);
-  const info = passInfo(ctx, p, p.pos, input.passTarget, !!input.hailMary);
-  if (typeof info === 'string') return undefined;
-  // Sevens Set Piece: Accurate on any 2+ (PA and modifiers ignored) — as the match resolves it.
-  const setPiece = input.desperate === 'setPiece' && !input.hailMary;
-  const m = setPiece ? 0 : modSum(info.mods);
-  const pa = setPiece ? 2 : (p.pa as number);
+function passPreview(ctx: Ctx, input: PlayerActionInput, step: StepRecord): PassAnalysis | undefined {
+  // Use the moment after On the Ball and before the first Passing Ability Test.
+  // The end of the trace may already have consumed a thrower's or interceptor's Star power.
+  const p = findPlayer(ctx.s, input.playerId);
+  if (!p?.pos || !input.passTarget || p.pa === null || step.target === undefined) return undefined;
+  const hailMary = !!input.hailMary;
+  const setPiece = !!ctx.s.turn.activation?.setPiece && !hailMary;
+  const modifier = modSum(step.mods);
   const safe = canUse(p, 'safePass');
-  let acc = 0;
-  let inacc = 0;
-  let fum = 0;
+  const star = starTestBonus(ctx.s, p, 'pass');
   const rev6 = ffbParity(ctx.s, 6);
-  const outcome = (n: number) => passOutcome(n, m, pa, safe, !!input.hailMary, setPiece, rev6);
-  // The thrower's coach rolls: standard, or the difficulty house rule judging the throw as the match does.
-  const wp = testWeights(ctx.s, p.team, (n) => outcome(n) === (input.hailMary ? 'inaccurate' : 'accurate'));
-  const pf = (n: number) => (wp ? wp[n - 1] : 1 / 6);
-  for (let n = 1; n <= 6; n++) {
-    const o = outcome(n);
-    if (o === 'fumble') fum += pf(n);
-    else if (o === 'accurate') acc += pf(n);
-    else if (o === 'inaccurate') inacc += pf(n);
+  const good = hailMary ? 'inaccurate' : 'accurate';
+  const targetPA = step.target;
+  const outcome = (n: number) => {
+    const initial = passOutcome(n, modifier, targetPA, safe, hailMary, setPiece, rev6);
+    if (star && initial !== good && passOutcome(n, modifier + star.value, targetPA, safe, hailMary, setPiece, rev6) === good) return good;
+    return initial;
+  };
+  const weights = testWeights(ctx.s, p.team, (n) => outcome(n) === good);
+  const odds = { accurate: 0, inaccurate: 0, fumble: 0, safe: 0 };
+  for (let face = 1; face <= 6; face++) {
+    odds[outcome(face)] += weights?.[face - 1] ?? 1 / 6;
   }
-  const ints = input.hailMary
+  const ints = hailMary
     ? []
-    : interceptors(ctx, p, p.pos, input.passTarget).map((q) => {
-        const im = modSum(interceptMods(ctx, q, true));
-        return { id: q.id, label: label(q), p: d6SuccessProbW(q.ag, im, testWeights(ctx.s, q.team, (f) => d6Success(f, q.ag, im))) };
-      });
-  void base;
+    : interceptors(ctx, p, p.pos, input.passTarget).map((q) => ({ id: q.id, label: label(q), p: interceptChance(ctx, q, true) }));
   return {
-    range: input.hailMary ? 'Hail Mary (Long Bomb)' : RANGE_LABEL[passRange(p.pos, input.passTarget) ?? 'quick'],
+    range: hailMary ? 'Hail Mary (Long Bomb)' : RANGE_LABEL[passRange(p.pos, input.passTarget) ?? 'quick'],
     target: input.passTarget,
-    pa: p.pa as number,
-    mods: info.mods,
-    pAccurate: acc,
-    pInaccurate: inacc,
-    pFumble: fum,
+    pa: p.pa,
+    mods: step.mods.map(({ label, value }) => ({ label, value })),
+    pAccurate: odds.accurate,
+    pInaccurate: odds.inaccurate,
+    pFumble: odds.fumble,
+    ...(odds.safe > 0 ? { pSafePass: odds.safe } : {}),
     interceptorsIfAccurate: ints,
-    hailMary: !!input.hailMary,
+    hailMary,
   };
 }
 

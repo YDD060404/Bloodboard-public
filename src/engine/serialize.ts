@@ -98,6 +98,20 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const isInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v);
 const isSq = (v: unknown): v is { x: number; y: number } => isObj(v) && isInt(v.x) && isInt(v.y);
 
+const isStringList = (v: unknown): v is string[] => Array.isArray(v) && v.every(item => typeof item === 'string');
+
+function validLeagueInjury(v: unknown): boolean {
+  if (!isObj(v) || typeof v.result !== 'string' || !['Badly Hurt', 'Seriously Hurt', 'Serious Injury', 'Lasting Injury', 'Dead', 'Eaten'].includes(v.result)) return false;
+  if (v.characteristic !== undefined && (v.result !== 'Lasting Injury' || typeof v.characteristic !== 'string' || !['ma', 'st', 'ag', 'pa', 'av'].includes(v.characteristic))) return false;
+  if (v.gettingEven !== undefined && (
+    typeof v.gettingEven !== 'string' || !v.gettingEven.trim() || !['Seriously Hurt', 'Serious Injury', 'Lasting Injury'].includes(v.result)
+    || typeof v.sourcePlayerId !== 'string' || !isStringList(v.sourceKeywords) || !v.sourceKeywords.includes(v.gettingEven)
+  )) return false;
+  return (v.sourcePlayerId === undefined || typeof v.sourcePlayerId === 'string')
+    && (v.crowdPusherId === undefined || typeof v.crowdPusherId === 'string')
+    && (v.sourceKeywords === undefined || isStringList(v.sourceKeywords));
+}
+
 /** Structural validation of a GameState (the JSON Schema in docs/schemas mirrors this). */
 export function validateState(v: unknown): string[] {
   const e: string[] = [];
@@ -115,6 +129,10 @@ export function validateState(v: unknown): string[] {
     else {
       if (m.kind !== 'league' && m.kind !== 'tournament') e.push('state.match.kind must be "league" or "tournament"');
       if (m.half !== 1 && m.half !== 2 && m.half !== 3) e.push('state.match.half must be 1, 2 or 3');
+      if (m.missedForInjury !== undefined && (!isObj(m.missedForInjury) ||
+          !Object.entries(m.missedForInjury).every(([side, ids]) => (side === 'A' || side === 'B') && isStringList(ids)))) {
+        e.push('state.match.missedForInjury must contain team player ID lists');
+      }
       const overtime = isObj(m.options) ? m.options.overtime : undefined;
       if (overtime !== undefined && typeof overtime !== 'boolean') e.push('state.match.options.overtime must be a boolean');
       if (m.half === 3 && (overtime !== true || !isObj(v.turn) || v.turn.half !== 3)) e.push('extra time requires overtime enabled and matching turn period');
@@ -125,6 +143,18 @@ export function validateState(v: unknown): string[] {
           Number(penalties.A) < 0 || Number(penalties.B) < 0 || Number(penalties.A) + Number(penalties.B) !== 5 ||
           m.result.winner !== (Number(penalties.A) > Number(penalties.B) ? 'A' : 'B')) {
           e.push('penalties require a tied extra-time score, five resolved roll-offs and the corresponding winner');
+        }
+      }
+      if (isObj(m.result) && m.result.concession !== undefined) {
+        const c = m.result.concession;
+        const score = m.result.score;
+        const winner = isObj(c) && c.team === 'A' ? 'B' : 'A';
+        if (v.variant !== 'sevens' || v.phase !== 'fullTime' || m.result.penalties !== undefined ||
+            !isObj(c) || (c.team !== 'A' && c.team !== 'B') || !isObj(c.playedScore) ||
+            !isInt(c.playedScore.A) || Number(c.playedScore.A) < 0 || !isInt(c.playedScore.B) || Number(c.playedScore.B) < 0 ||
+            !isObj(score) || score[c.team] !== 0 || m.result.winner !== winner ||
+            score[winner] !== Math.max(2, Number(c.playedScore[winner]))) {
+          e.push('Sevens concession requires full time, the result of the played match and the awarded score');
         }
       }
       if (m.trapdoors !== undefined && (!Array.isArray(m.trapdoors) || !m.trapdoors.length || !m.trapdoors.every((t) => isObj(t) && Number.isInteger((t as Record<string, unknown>).x) && Number.isInteger((t as Record<string, unknown>).y)))) e.push('state.match.trapdoors must be a non-empty list of {x, y} squares');
@@ -158,7 +188,11 @@ export function validateState(v: unknown): string[] {
       if (!['standing', 'prone', 'stunned'].includes(p.stance as string)) e.push(`players[${i}].stance is invalid`);
       if (p.location === 'pitch' && !isObj(p.pos)) e.push(`players[${i}].pos is required on the pitch`);
       if (!Array.isArray(p.keywords) || !p.keywords.every((k) => typeof k === 'string')) e.push(`players[${i}].keywords must be a list of strings`);
+      if (p.nigglingInjuries !== undefined && (!Number.isSafeInteger(p.nigglingInjuries) || Number(p.nigglingInjuries) < 0)) e.push(`players[${i}].nigglingInjuries must be a non-negative integer`);
+      if (p.casualtyResults !== undefined && !isStringList(p.casualtyResults)) e.push(`players[${i}].casualtyResults must list casualty results`);
+      if (p.leagueInjuries !== undefined && (!Array.isArray(p.leagueInjuries) || !p.leagueInjuries.every(validLeagueInjury))) e.push(`players[${i}].leagueInjuries must contain valid wounds`);
       if (p.usage !== undefined && !isObj(p.usage)) e.push(`players[${i}].usage must be an object when present`);
+      if (p.carriedBall !== undefined && typeof p.carriedBall !== 'boolean') e.push(`players[${i}].carriedBall must be a boolean`);
       if (p.pos !== undefined && p.pos !== null && !isSq(p.pos)) e.push(`players[${i}].pos must have integer x and y`);
       else if (p.location === 'pitch' && isSq(p.pos) && !onBoard(p.pos)) e.push(`players[${i}].pos is off the pitch`);
       if (!Array.isArray(p.skills)) e.push(`players[${i}].skills must be an array`);
@@ -198,6 +232,18 @@ export function validateState(v: unknown): string[] {
     const carrier = Array.isArray(v.players) ? (v.players as Record<string, unknown>[]).find((p) => isObj(p) && p.id === (v.ball as Record<string, unknown>).playerId) : undefined;
     if (!carrier) e.push('state.ball is held by an unknown player');
     else if (settled && carrier.location !== 'pitch') e.push('state.ball is held by a player who is not on the pitch');
+  }
+  if (settled && Array.isArray(v.players)) {
+    const players = v.players.filter(isObj);
+    const holders = players.filter((p) => p.carriedBall === true);
+    if (holders.length) {
+      const partner = holders[0];
+      const activation = isObj(v.turn) ? v.turn.activation : null;
+      const grak = players.find((p) => p.id === partner.carriedBy && p.star === 'grak' && p.team === partner.team && p.location === 'pitch');
+      if (holders.length !== 1 || !isObj(v.ball) || v.ball.kind !== 'none' || partner.star !== 'crumbleberry' ||
+        partner.location !== 'reserves' || partner.pos !== null || !isSq(partner.carriedFrom) || !onBoard(partner.carriedFrom) ||
+        !grak || !isObj(activation) || activation.playerId !== grak.id) e.push('state has an invalid carried ball');
+    }
   }
   if (!isObj(v.rng) || !isInt((v.rng as Record<string, unknown>).seed) || !isInt((v.rng as Record<string, unknown>).counter)) e.push('state.rng must have integer seed and counter');
   if (!isObj(v.turn) || !['A', 'B'].includes((v.turn as Record<string, unknown>).active as string)) e.push('state.turn.active must be A or B');
