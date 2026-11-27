@@ -3416,3 +3416,53 @@ button[data-action="special"] { --action-position: 0.0% 100%; }
   .on-board .score-strip { gap: 0 5px; padding-inline: 4px; }
   .on-board .score-strip-team { font-size: 11px; gap: 3px; }
 }
+
+/* Give the whole left column to the horizontal pitch. Match controls and the
+   log occupy independent, scrollable rows in the right column. */
+@media (min-width: 1000px) {
+  .on-board .topbar { gap: 5px; padding: 3px 8px; }
+  .on-board .topbar .docname { flex: 1 1 0; min-width: 0; border: 0; padding: 0; }
+  .on-board .topbar .menu { gap: 4px; }
+  .on-board .scoreboard { padding: 3px 8px; gap: 8px; }
+  .on-board .sb-team { min-width: 0; gap: 6px; padding: 3px 8px; }
+  .on-board .sb-mid { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 3px 8px; }
+
+  .boardscreen:has(> .main:not(.vertical-layout)) {
+    --log-row: minmax(0, 30%);
+    grid-template-columns: minmax(0, 1fr) clamp(285px, 25vw, 400px);
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto var(--log-row);
+    &.log-collapsed { --log-row: auto; }
+    > .main, .pitchwrap { display: contents; }
+    > .scorewrap { grid-column: 1 / -1; grid-row: 1; }
+    .pitchhost {
+      grid-column: 1; grid-row: 2 / -1; min-width: 0;
+      background: radial-gradient(ellipse at center, #2a2021, var(--bg) 78%);
+    }
+    .pitchtools, .trayhost, .board-rail, .legend, > .log { grid-column: 2; min-width: 0; }
+    .pitchtools { grid-row: 2; }
+    .trayhost {
+      grid-row: 3; max-height: 34vh; overflow: auto; overscroll-behavior: contain;
+      background: var(--panel); border-inline-start: 1px solid var(--line);
+    }
+    .tray { margin: 5px; padding: 6px 8px; gap: 4px; }
+    .tray .trayhead { gap: 4px 8px; }
+    .tray .tray-intro { display: none; }
+    .tray .traybody, .tray .traydecision { min-width: 0; flex-basis: 100%; }
+    .tray .traytext, .tray .trayq, .tray .planodds { min-width: 0; }
+    .board-rail { grid-row: 4; }
+    .legend {
+      grid-row: 5; justify-content: flex-start; padding: 3px 8px;
+      max-height: 18vh; overflow: auto; background: var(--panel); border-inline-start: 1px solid var(--line);
+    }
+    .legend-items { justify-content: flex-start; gap: 4px 10px; }
+    > .log { grid-row: 6; border-inline-start: 1px solid var(--line); }
+    .log-head { flex-wrap: wrap; padding: 5px 8px; gap: 3px 8px; }
+    .log-head > .muted { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    &.log-collapsed .log-head > .muted { flex: 1; }
+    &.log-collapsed .log-head:has(.log-last) > .muted, &.log-collapsed .log-head .btnrow { display: none; }
+  }
+}
+@media (min-width: 1000px) and (max-width: 1499px) {
+  .on-board .topbar .brand > div { display: none; }
+  .on-board .topbar .segbtn, .on-board .topbar .btn.small { padding-inline: 6px; }
+}
