@@ -44,6 +44,7 @@ final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
+    private var coachMatchWindow: NSWindow?
     private var closeConfirmed = false
 #if BRIDGE
     // V7 COACH-03 (UNVERIFIED — never compiled in the cloud): the app starts and owns the online-coach bridge. See native/BridgeLauncher.swift.
@@ -87,7 +88,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     // MARK: - Launch
 
+    // This window has no native file handler, account bridge or stored playing session.
+    @objc private func showCoachMatch(_ sender: Any?) {
+        if let existing = coachMatchWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: config)
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 780),
+                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        win.title = "Bloodboard · 实时观赛"
+        win.minSize = NSSize(width: 720, height: 480)
+        win.isReleasedWhenClosed = false
+        win.contentView = view
+        win.center()
+        coachMatchWindow = win
+        win.makeKeyAndOrderFront(nil)
+        view.load(URLRequest(url: URL(string: "http://127.0.0.1:48129/")!))
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--watch-coach-match") {
+            let menu = NSMenu()
+            let appMenu = NSMenu(title: "Bloodboard")
+            appMenu.addItem(withTitle: "退出观赛窗口", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            addSubmenu(appMenu, to: menu)
+            NSApp.mainMenu = menu
+            showCoachMatch(nil)
+            return
+        }
         try? FileManager.default.createDirectory(at: positionsFolder, withIntermediateDirectories: true)
         importFromV5()
         installAIFolder()
@@ -233,6 +266,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
         // File
         let fileMenu = NSMenu(title: "File")
+        let watch = fileMenu.addItem(withTitle: "观看本机教练比赛", action: #selector(showCoachMatch(_:)), keyEquivalent: "")
+        watch.target = self
+        fileMenu.addItem(NSMenuItem.separator())
         addCommand(fileMenu, "New Position", "new", "n")
         addCommand(fileMenu, "Open Saved Position…", "open", "o")
         addCommand(fileMenu, "Example Positions…", "examples", "")

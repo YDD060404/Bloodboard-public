@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloodboard 实时观赛</title>
+<base href="/web/">
+<link rel="stylesheet" href="/web/app.css">
+<style>
+html,body{height:100%;overflow:hidden;background:#151417;color:#eee5d7}
+body{display:grid;grid-template:"head head" auto "pitch feed" minmax(0,1fr) / minmax(0,1fr) clamp(285px,29vw,405px)}
+header#live-head{grid-area:head;padding:10px 16px;display:flex;align-items:center;gap:11px;background:#211c20;border-bottom:1px solid #644e3f}
+#live-head strong{color:#ffdaa0;font-size:17px} #stage{color:#d9c8b5;font-weight:650} #status{margin-inline-start:auto;color:#d4c1aa;white-space:nowrap}
+#status[data-live=true]{color:#8fd7a2} #app{grid-area:pitch;min-width:0;min-height:0}
+#app .layout{display:block;height:100%;padding:0} #app .boardscreen,#app .boardscreen.log-collapsed{display:grid;height:100%;grid-template:'score' auto 'play' minmax(0,1fr) / minmax(0,1fr)}
+#app .scorewrap{grid-area:score} #app .main{grid-area:play;display:block;min-height:0;min-width:0}
+#app .pitchwrap{display:flex;flex-direction:column;height:100%;min-width:0;min-height:0;padding:6px;gap:0}
+#app .pitchhost{height:100%;width:100%;pointer-events:none}
+#app .topbar,#app .screenhost,#app .modalhost,#app .toasthost,#app .pitchtools,#app .trayhost,#app .legend,#app .board-rail,#app .log,#app .phone-panes,#app .phone-menu-scrim{display:none!important}
+#app .scoreboard{pointer-events:none}
+#app .sb-midrow>.pill{display:none}
+#feed{grid-area:feed;display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0;min-width:0;border-left:1px solid #644e3f;background:#1d191c}
+#feed-head{padding:10px 13px 8px;border-bottom:1px solid #4a3e3b}
+#feed-head h2{display:inline;margin:0;font-size:15px;color:#ffd697} #count{float:right;color:#cdb89e}
+#why{margin-top:8px;max-height:5.8em;overflow:auto;color:#eadcc7;line-height:1.43}
+#events{overflow:auto;overflow-anchor:none;overscroll-behavior:contain;padding:2px 11px 14px}
+#events article{padding:9px 2px;border-bottom:1px solid #413735}
+#events article:first-child .action{color:#ffdaa0}
+#events .meta{font-size:11px;color:#cbb595} #events .action{font-size:13px;font-weight:650}
+#events ul{padding-left:16px;margin:4px 0 0;color:#d7cbbd} #events li{margin:3px 0} #events li.roll{color:#ffda98}
+</style>
+<header id="live-head"><strong>实时观赛</strong><span id="stage">蜥蜴人七人制</span><span id="status">只读 · 正在连接</span></header>
+<div id="app" inert aria-label="实时比赛球场"></div>
+<aside id="feed" aria-label="比赛记录">
+  <div id="feed-head"><h2>比赛记录</h2><span id="count"></span><div id="why" hidden></div></div>
+  <div id="events" tabindex="0"><p>等待第一份裁判画面。</p></div>
+</aside>
+<script src="/web/engine.js"></script>
+<script src="/web/language.js"></script>
+<script src="/web/app.js"></script>
+<script>
+(() => {
+  const app = window.bloodboard;
+  const byId = id => document.getElementById(id);
+  const feed = byId('events'), status = byId('status'), stage = byId('stage'), count = byId('count'), why = byId('why');
+  let picture, lastGood = 0, opened = false;
+  const phaseName = { pregame:'赛前', driveSetup:'布阵', kickoff:'开球', play:'比赛进行中', touchdown:'达阵', halfOver:'半场结束', fullTime:'终场' };
+  const halfName = { 1:'上半场', 2:'下半场', 3:'加时' };
+  const node = (name,text,className) => {
+    const element = document.createElement(name);
+    if (className) element.className = className;
+    element.textContent = text;
+    return element;
+  };
+  const translate = text => window.BroadboardLanguage?.translate(text) ?? text;
+  const faces = roll => Array.isArray(roll.faces) ? roll.faces.map(face => translate(String(face))).join(' / ') : '';
+  const diceLabels = { d6:'D6', d8:'D8', d3:'D3', '2d6':'2D6', block:'阻挡骰' };
+  function drawLog(game) {
+    const entries = game.log ?? [];
+    const pinned = feed.scrollTop < 28 || !opened;
+    const lastScroll = feed.scrollTop;
+    const items = entries.slice(-35).reverse().map(entry => {
+      const article = document.createElement('article');
+      article.append(node('div',`#${entry.id} · ${game.teams[entry.team]?.name ?? ''} · 第 ${entry.turn} 回合`,'meta'));
+      article.append(node('div',translate(entry.title ?? ''),'action'));
+      const eventList = document.createElement('ul');
+      for (const event of entry.events ?? []) {
+        if (!event.text && !event.dice?.length) continue;
+        const renderedDice = (event.dice ?? []).map(r => `${diceLabels[r.kind] ?? r.kind} ${faces(r)}`).join('　');
+        eventList.append(node('li',[translate(event.text ?? ''),renderedDice].filter(Boolean).join('　'),renderedDice ? 'roll' : ''));
+      }
+      if (eventList.childNodes.length) article.append(eventList);
+      return article;
+    });
+    feed.replaceChildren(...(items.length ? items : [node('p','还没有已确认的行动。')]));
+    count.textContent = `${entries.length} 项行动`;
+    feed.scrollTop = pinned ? 0 : lastScroll;
+  }
+  function showTeamRings(game) {
+    const teams = new Map(game.players.map(player => [player.id, player.team]));
+    for (const player of document.querySelectorAll('.pitchhost .player[data-player]')) {
+      const team = teams.get(player.dataset.player);
+      if (team !== 'A' && team !== 'B') continue;
+      const ring = document.createElementNS('http://www.w3.org/2000/svg','circle');
+      ring.setAttribute('r','15');
+      ring.setAttribute('fill','none');
+      ring.setAttribute('stroke',team === 'A' ? '#45e1c1' : '#ffca5d');
+      ring.setAttribute('stroke-width','1.8');
+      player.prepend(ring);
+    }
+  }
+  function update(data) {
+    const g = data.game;
+    const half = data.half ?? g.match?.half;
+    const phase = data.phase ?? g.phase;
+    const side = g.teams[g.turn?.active];
+    const fragments = [halfName[half], phaseName[phase] ?? phase, phase === 'play' && side ? `${side.name} · 第 ${side.turn} 回合` : null];
+    stage.textContent = fragments.filter(Boolean).join(' · ');
+    const reason = typeof data.why === 'string' ? data.why.trim() : '';
+    why.hidden = !reason;
+    why.textContent = reason ? `${g.teams[data.team]?.name ?? '教练'} · ${reason}` : '';
+    status.dataset.live = 'true';
+    status.textContent = phase === 'fullTime' ? '终场 · 只读' : '直播 · 只读';
+    const nextPicture = [data.serial, data.revision, phase, g.log?.length, g.pending?.request?.id].join(':');
+    if (picture === nextPicture && opened) return;
+    picture = nextPicture;
+    // Only the installed renderer consumes this snapshot. The neutral rng value satisfies the stock log panel's shape.
+    const display = { ...g, rng: { seed: 0, counter: 0 } };
+    app.st.pitchFit = true;
+    app.st.pitchOrientation = 'horizontal';
+    app.st.arena = 'turf';
+    app.st.animate = false;
+    app.st.logOpen = false;
+    if (!opened) app.openBoard(display, { kind:'replay', name:'实时观赛', grade:'position-only' });
+    else app.replaceGame(display);
+    showTeamRings(g);
+    drawLog(g);
+    opened = true;
+    window.webkit?.messageHandlers?.live?.postMessage({
+      serial: data.serial, phase, half, teams: [g.teams.A.name,g.teams.B.name], score: [g.teams.A.score,g.teams.B.score],
+      entries:g.log?.length ?? 0, players:document.querySelectorAll('.pitchhost .player').length
+    });
+  }
+  async function poll() {
+    try {
+      if (!app) throw Error('渲染资源还未就绪');
+      const response = await fetch('/live.json',{cache:'no-store'});
+      if (!response.ok) throw Error('裁判画面暂未就绪');
+      const data = await response.json();
+      if (!data.game?.teams?.A || !data.game?.teams?.B) throw Error('没有可绘制的状态');
+      update(data);
+      lastGood = Date.now();
+    } catch(error) {
+      if (!lastGood || Date.now() - lastGood > 4000) {
+        status.dataset.live = 'false';
+        status.textContent = opened ? '暂未收到新画面 · 保留最后局面' : '只读 · 等待裁判画面';
+      }
+    } finally { setTimeout(poll,1000); }
+  }
+  window.BroadboardLanguage?.setLanguage('zh-CN');
+  void poll();
+})();
+</script>
+</html>
