@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 dist/
 .DS_Store
 .env
@@ -7,3 +7,4 @@ verification/
 tests/fixtures/real-matches/
 build/
 lan/engine.mjs
+lan/rooms/

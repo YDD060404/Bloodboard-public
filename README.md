@@ -1,33 +1,33 @@
-# Bloodboard Unified 0.2.0 公开源码
+# Bloodboard
 
-- [在线游戏](https://bloodboard-match.onrender.com/)
-- [游戏与球探统一入口](https://bloodboard-hub.dd-bb1.chatgpt.site/)
-- [六维球探源码](https://github.com/YDD060404/blood-bowl-scout-public)
+Bloodboard 是一款非官方《Blood Bowl》对局工具。用手机或电脑打开网页，就能打七人制或十一人制比赛。你可以和内置 AI 对战，用房间码约朋友，或在战术棋盘上摆出一个局面，反复试走。
 
-这是当前 Unified 产品的干净源码快照，包括游戏引擎、浏览器/联机服务器、原生宿主、AI源码、构建脚本与合成测试。原始完整版本历史另外保存在私有备份中。
+**[打开游戏](https://bloodboard-match.onrender.com/)** · [第一次怎么玩](README.zh-CN.md) · [从源码运行](docs/BUILD.md)
 
-公开版排除了真实私人对局夹具、部署/本机验证记录与个人来源文件。少数历史回放测试依赖这些私有夹具，因此不能将其作为公开版完整测试套件运行；构建、类型检查和network测试不依赖这些私人文件。构建原生宿主时桥接依赖默认从online/node_modules读取，也可用--bridge-modules指定。
+![同一场七人制比赛在手机横屏和竖屏上的棋盘，己方古墓王分别守右侧和下方达阵区](docs/images/mobile-pitch.png)
 
-今后已验收的产品更新须同步在线部署、此公开源码库与私有完整备份，核对部署版本和远端提交；不公开凭据或私人用户记录。
+## 先试一局
 
----
+- **自己玩**。打开「表演赛」，选择七人制或十一人制，把一方设为电脑。想练某个回合，可以从同一张卡进入「战术棋盘」。
+- **和朋友玩**。双方打开同一个网址，在「与朋友对战」中用同一个私下共享的房间码加入。Player 1 设置比赛，Player 2 加入另一侧。
+- **在手机上走子**。点球员、点目标格，再确认行动。滑动可以查看整块球场。开启「跟随屏幕旋转」时，竖屏向上进攻，横屏向左进攻。
 
-# Bloodboard Unified 0.2.0
+当前公开版是 **Unified 0.2.0**。2026 年 11 月 27 日发布的网页使用规则修订 21 开新局，并支持恢复个人比赛、手机横竖屏操作和更大的桌面棋盘。[版本记录](RELEASE_NOTES_0.2.0.md) · [在线构建清单](https://bloodboard-match.onrender.com/build-info.json)
 
-A shared core for the Mac app, standalone browser, hosted multiplayer and Match Lab. It combines Online 0.1.10 repairs/UI with the accepted local exact ball-chain and canonical-key optimizations.
+## 浏览源码
 
-## Run the browser version
+| 你想了解 | 从这里开始 |
+| --- | --- |
+| 球员行动、掷骰和比赛规则 | [规则引擎](src/engine/) |
+| 手机和电脑上的棋盘 | [网页界面](src/ui/) |
+| 联机房间与断线恢复 | [房间服务](lan/) · [规则版本兼容说明](docs/HOSTED-RULES-COMPAT.zh-CN.md) |
+| 内置 AI 与教练扩展 | [随游戏提供的 AI](ai/) · [扩展接口](docs/AI_EXTENSIONS.md) |
+| 在本机运行和测试 | [构建指南](docs/BUILD.md) |
 
-With Node.js 18 or newer, run `npm ci`, `npm run build`, then `npm start`. Open the local address shown by the server. The compiled `dist/web` folder also runs as a standalone offline game. Hosted multiplayer: https://bloodboard-match.onrender.com/ (check its served build-info for deployment status).
+另有配套的 [游戏与六维球探入口](https://bloodboard-hub.dd-bb1.chatgpt.site/) 和 [六维球探源码](https://github.com/YDD060404/blood-bowl-scout-public)。
 
-Bundled coaches: Balanced, frozen Hopeful 1.5.9, and Hopeful S4.37U. Imported coaches and local saves are retained. S4.37U adds explicit compatibility with this core; it preserves the original TRAIN receipts and weights. No new strength claim is made.
+## English
 
-## Build and verify
+Play Blood Bowl Sevens or 11-a-side in a phone or desktop browser. Start an **Exhibition** against a built-in coach, join a friend with a private room code, or use the **Tactical board** to practise a position. [Play online](https://bloodboard-match.onrender.com/) · [Build and run locally](docs/BUILD.md)
 
-`npm run typecheck`; `ESBUILD=./node_modules/.bin/esbuild BB_TEST_CONCURRENCY=1 node scripts/run-tests.mjs`; `npm run test:network`. Browser acceptance scripts and the separately recorded release report cover UI/network behavior. `scripts/build-unified-hosts.mjs` assembles a new Mac app and same-source Match Lab without installing it. See RELEASE_NOTES_0.2.0.md.
-
-## Upgrade and rollback
-
-Keep the old app/release folder as rollback. Do not clear browser storage, delete native Teams/Positions/Settings, or reset hosted room journals. Update all network clients to the same rules hash. Existing histories may be labelled as other rules code; this is an honest fingerprint change. Finish any active hosted match before deploying a different core.
-
-The public friend package contains runtime files only. Private source, real match fixtures, credentials and historical experiments are excluded. This unofficial personal tool is not affiliated with Games Workshop.
+Bloodboard is an unofficial fan project and is unaffiliated with Games Workshop.
