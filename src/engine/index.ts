@@ -28,7 +28,7 @@ export { builtinFormation, type FormationChoice } from './formation';
 export { rosterInfos, rosterScore, builtinTeam, chooseRosterBuiltin, validateBuild, violationCode, type RosterInfo, type RosterChoice, type BuildValidation, type Violation, type BuildFormat } from './lifecycle';
 export { R as RULES } from './rules';
 export * as board from './board';
-export { cloneState, ffbParity, findPlayer, getPlayer, playerAt, markersOf, hasTackleZone, canUse, hasSkill, ballHolder, ballSquare, label, other, onPitch, isOpen } from './state';
+export { cloneState, ffbParity, findPlayer, getPlayer, playerAt, markersOf, hasTackleZone, isChomped, canUse, hasSkill, ballHolder, ballSquare, label, other, onPitch, isOpen } from './state';
 export { canScoreWithoutDice } from './turn';
 export { jumpedSquare, jumpMods, maxRushes } from './move';
 export { blockStrength, blockBlockedReason, pushesIntoCrowd, crowdPushSquares } from './block';
@@ -142,7 +142,7 @@ export {
 } from './advancement';
 export { foulAssists, foulTargets } from './foul';
 export { RULESETS, rulesFor, isSevens, usePitch, pitch, pitchVariant, inTeamArea, inPitchHalf, inNoMansLand, type Ruleset, type PitchGeometry } from './variant';
-export { SPECIALS, type SpecialInfo } from './specials';
+export { SPECIALS, bombTargets, type SpecialInfo } from './specials';
 
 export { INDUCEMENTS, INDUCEMENT_BY_ID, MERCENARY, DESPERATE_MEASURE, SEVENS_INDUCEMENT_PAGE, inducementCost, inducementsFor, inducementFor, inducementsNotOffered, induced, induceLeft, type InducementDef, type InducementList } from './inducements';
 export { startRuleInfo, startRuleReason, startRuleTargets, type StartRuleInfo } from './starActions';

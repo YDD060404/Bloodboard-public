@@ -333,7 +333,7 @@ export function evaluate(s: GameState, team: TeamId, w: Weights, hz: Horizon, dr
       // him (exposure), and every opponent already next to him may Block him.
       const pKeep = hz.oppNext ? Math.max(0.05, (1 - Math.min(0.9, w.carrierExposed * expEff * edge)) * Math.pow(1 - Math.min(0.9, w.carrierMarked * edge), markers)) : 1;
       let threat = 0;
-      if (hz.ourNext && dg <= holder.ma + 2) threat = w.scoreThreat * reachChance(dg, holder.ma) * (markers ? 0.5 : 1);
+      if (hz.ourNext && !E.isChomped(s, holder) && dg <= holder.ma + 2) threat = w.scoreThreat * reachChance(dg, holder.ma) * (markers ? 0.5 : 1);
       const supp = hz.ourNext ? w.receivers * Math.min(recv, 3) : 0;
       // Time: the Turns left in this half against the Turns a supported carrier needs (about MA−2
       // squares a Turn, then one run into the End Zone). Behind that schedule, progress is worth less
@@ -357,7 +357,7 @@ export function evaluate(s: GameState, team: TeamId, w: Weights, hz: Horizon, dr
       const dg = dGoal(opp, c);
       add('ball', -w.hold);
       add('oppProgress', -w.oppProgress * (lastX() - dg) * (hz.oppNext ? 1 : 0.25));
-      if (hz.oppNext && dg <= holder.ma + 2) add('oppThreat', -w.oppScoreThreat * reachChance(dg, holder.ma) * Math.pow(0.5, markersUs));
+      if (hz.oppNext && !E.isChomped(s, holder) && dg <= holder.ma + 2) add('oppThreat', -w.oppScoreThreat * reachChance(dg, holder.ma) * Math.pow(0.5, markersUs));
       let theirRecv = false;
       let reachers = 0;
       let screens = 0;

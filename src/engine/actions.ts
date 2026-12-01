@@ -31,7 +31,7 @@ export interface ActionAvailability {
   /** Not implemented in v1 (shown but always disabled). */
   unsupported?: boolean;
   /** For action 'special': which Special Action. */
-  special?: string;
+  special?: SpecialId;
 }
 
 /**

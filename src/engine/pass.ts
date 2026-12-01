@@ -30,7 +30,7 @@ export interface PassInfo {
   hailMary: boolean;
 }
 
-export function passInfo(ctx: Ctx, p: Player, from: Coord, target: Coord, hailMary: boolean, bomb = false): PassInfo | string {
+export function passInfo(ctx: Pick<Ctx, 's'>, p: Player, from: Coord, target: Coord, hailMary: boolean, bomb = false): PassInfo | string {
   if (!inBounds(target)) return 'The target square must be on the pitch.';
   if (eq(from, target)) return 'Choose a different target square.';
   let range: PassRange | null;

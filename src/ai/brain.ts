@@ -14,6 +14,7 @@
  */
 import type { ActionInput, Coord, DecisionRequest, GameState, PathStep, Player, PlayerActionInput, TeamId } from '../engine/index';
 import { E } from './engine';
+import { bombCandidates } from './bomb-actions';
 import { cheb, clockAdjusted, coachParams, dGoal, emphasise, evalTotal, evaluate, goalX, horizonFor, lastX, lastY, other, playerWorth, styleWeights, type Horizon, type Weights } from './evaluate';
 import { OBJECTIVE_LABEL, type AIDecision, type AIStyle, type Candidate, type Objective } from './types';
 
@@ -140,6 +141,19 @@ function blockScore(code: string): number {
   return ({ '3D': 3, '2D': 2, '1D': 1, '-2D': -1, '-3D': -2 } as Record<string, number>)[code] ?? 0;
 }
 
+/** Contact specials ignore blocking assists. Reserve one movement point for a Blitz hit. */
+function contactRoute(s: GameState, p: Player, q: Player, squares: Coord[], reserve = 0) {
+  let best: { path: PathStep[]; pSafe: number } | null = null;
+  for (const square of squares) {
+    if (!q.pos || cheb(q.pos, square) !== 1) continue;
+    if (p.pos && cheb(p.pos, square) === 0) return { path: [], pSafe: 1 };
+    const next = E.safestRoute(s, p.id, square, [], { reserve });
+    if (next && (!best || next.pSafe > best.pSafe || (next.pSafe === best.pSafe && next.path.length < best.path.length))) best = next;
+    if (best?.pSafe === 1) break;
+  }
+  return best;
+}
+
 function genForPlayer(b: Board, p: Player): PlayerGen {
   const s = b.s;
   const out: Candidate[] = [];
@@ -251,6 +265,7 @@ function genForPlayer(b: Board, p: Player): PlayerGen {
     const ourCarrier = holder && holder.team === b.team ? holder : undefined;
     const prio = (q: Player) => (holder?.id === q.id ? 100 : 0) + (ourCarrier && cheb(q.pos as Coord, ourCarrier.pos as Coord) === 1 ? 40 : 0) + (ourCarrier ? 10 - Math.min(10, cheb(q.pos as Coord, ourCarrier.pos as Coord)) : 0) + q.st;
     const declared = continuing ? act!.blitzTarget : undefined;
+    const blitzSpecials = Object.values(E.SPECIALS).filter(info => info.blitz && E.hasSkill(p, info.skill) && !E.gated(info.skill));
     const targets = opps.filter((q) => (!declared || q.id === declared) && cheb(q.pos as Coord, p.pos as Coord) - 1 <= total - 1).sort((x, y) => prio(y) - prio(x)).slice(0, 4);
     for (const q of targets) {
       let bestSq: { c: Coord; score: number; steps: number } | null = null;
@@ -258,6 +273,17 @@ function genForPlayer(b: Board, p: Player): PlayerGen {
       for (const n of E.board.neighbours(q.pos as Coord)) {
         const r = reach.get(`${n.x},${n.y}`);
         if (r && r.steps <= total - 1) squares.push(n);
+      }
+      if (blitzSpecials.length && (continuing || cheb(q.pos as Coord, p.pos) !== 1 || p.stance !== 'standing')) {
+        const bySteps = (c: Coord) => reach.get([c.x, c.y].join(','))?.steps ?? 0;
+        const specialRoute = contactRoute(s, p, q, squares.slice().sort((a, b) => bySteps(a) - bySteps(b)), 1);
+        if (specialRoute) for (const info of blitzSpecials) {
+          out.push({
+            input: { kind: 'playerAction', playerId: p.id, action: 'blitz', path: specialRoute.path, blitzTarget: q.id, special: info.id, specialTarget: q.id },
+            label: `${who}: Blitz ${E.label(q)} with ${info.name}`, kind: 'contactSpecial', playerId: p.id,
+            prescore: 5 + prio(q) / 3 - (1 - specialRoute.pSafe) * 10,
+          });
+        }
       }
       for (const c of squares) {
         const wp = b.work.players.find((x) => x.id === p.id) as Player;
@@ -342,12 +368,32 @@ function genForPlayer(b: Board, p: Player): PlayerGen {
       out.push({ input: { kind: 'playerAction', playerId: p.id, action: 'secure', path: route.path }, label: `${who}: Secure the Ball in ${E.board.fmt(s.ball.pos)}`, kind: 'secure', playerId: p.id, prescore: pr * (v - b.V0) - (1 - pr) * failBase });
     }
   }
-  // --- Projectile Vomit ----------------------------------------------------------
-  const pv = opts.find((o) => o.action === 'special' && o.special === 'projectileVomit' && o.enabled);
-  if (pv) {
+  for (const option of opts) {
+    if (!option.enabled || !option.special) continue;
+    const special = option.special;
+    const info = E.SPECIALS[special];
+    if (special === 'bombardier') out.push(...bombCandidates(s, p));
+    if (special === 'ballAndChain' || (special === 'punt' && carrying)) {
+      const budget = E.movementBudget(s, p.id);
+      if (special === 'ballAndChain' && (!budget || budget.maLeft + budget.rushesLeft === 0)) continue;
+      for (const facing of ['x-', 'x+', 'y-', 'y+'] as const) {
+        out.push({ input: { kind: 'playerAction', playerId: p.id, action: 'special', special, path: [], facing },
+          label: `${who}: ${info.name} ${facing}`, kind: special, playerId: p.id, prescore: 1 });
+      }
+    }
+    if (!info.targeted || (!E.hasSkill(p, info.skill) && p.star === 'bilerot')) continue;
+    const reach = info.move ? E.reachableSquares(s, p.id).sort((a, b) => a.steps - b.steps).map(r => r.c) : [];
     for (const q of opps) {
-      if (cheb(q.pos as Coord, p.pos) !== 1) continue;
-      out.push({ input: { kind: 'playerAction', playerId: p.id, action: 'special', special: 'projectileVomit', path: [], vomitTarget: q.id }, label: `${who}: Projectile Vomit on ${E.label(q)}`, kind: 'vomit', playerId: p.id, prescore: 3 + (holder?.id === q.id ? 20 : 0) });
+      if (special === 'hypnoticGaze' && !E.hasTackleZone(q)) continue;
+      let route: { path: PathStep[]; pSafe: number } = { path: [], pSafe: 1 };
+      if (cheb(q.pos as Coord, p.pos) !== 1) {
+        const safest = contactRoute(s, p, q, reach);
+        if (!safest) continue;
+        route = safest;
+      }
+      out.push({ input: { kind: 'playerAction', playerId: p.id, action: 'special', special, specialTarget: q.id, path: route.path },
+        label: `${who}: ${info.name} on ${E.label(q)}`, kind: 'contactSpecial', playerId: p.id,
+        prescore: 6 + (keyTarget(q) ? 25 : 0) + (10 - q.av) - (1 - route.pSafe) * 10 });
     }
   }
   // --- Foul (V4, p.69): a Prone or Stunned opponent within reach, not with the ball carrier ------
@@ -389,7 +435,8 @@ function genForPlayer(b: Board, p: Player): PlayerGen {
     out.push(...rowsF.slice(0, 1));
   }
   // --- Throw Team-mate (only to score: a thrown ball carrier into the End Zone) ---
-  if (on('ttm')) {
+  const kickMate = opts.some(o => o.enabled && o.special === 'kickTeamMate');
+  if (on('ttm') || kickMate) {
     for (const tp of E.throwablePlayers(s, p)) {
       if (holder?.id !== tp.id) continue;
       const targets: Coord[] = [];
@@ -400,7 +447,10 @@ function genForPlayer(b: Board, p: Player): PlayerGen {
       }
       targets.sort((x, y) => Math.abs(x.y - mid) - Math.abs(y.y - mid));
       for (const c of targets.slice(0, 2)) {
-        out.push({ input: { kind: 'playerAction', playerId: p.id, action: 'ttm', path: [], thrownPlayerId: tp.id, throwTarget: c }, label: `${who}: throw ${E.label(tp)} (with the ball) at ${E.board.fmt(c)}`, kind: 'ttm', playerId: p.id, prescore: 30 });
+        const base = { kind: 'playerAction', playerId: p.id, thrownPlayerId: tp.id, throwTarget: c } as const;
+        const target = `${E.label(tp)} (with the ball) at ${E.board.fmt(c)}`;
+        if (on('ttm')) out.push({ input: { ...base, path: [], action: 'ttm' }, label: `${who}: throw ${target}`, kind: 'ttm', playerId: p.id, prescore: 30 });
+        if (kickMate && p.pa !== null) out.push({ input: { ...base, path: [], action: 'special', special: 'kickTeamMate' }, label: `${who}: kick ${target}`, kind: 'ttm', playerId: p.id, prescore: 30 });
       }
     }
   }
@@ -562,11 +612,13 @@ function explore(b: Board, cand: Candidate, restOfTurn: number, opts: typeof DEF
   const limits =
     cand.kind === 'ttm'
       ? { threshold: 1e-5, maxLeaves: 6000 }
+      : cand.kind === 'bomb' || cand.kind === 'punt'
+        ? { threshold: 1e-3, maxLeaves: Math.min(opts.maxLeaves, 400) }
       : cand.kind === 'foul'
         ? { threshold: Math.max(opts.threshold, 3e-4), maxLeaves: Math.min(opts.maxLeaves, 400) }
       : cand.kind === 'pass'
         ? { threshold: 5e-3, maxLeaves: 200 }
-        : cand.kind === 'block' || cand.kind === 'blitz' || cand.kind === 'carry' || cand.kind === 'handoff'
+        : cand.kind === 'contactSpecial' || cand.kind === 'ballAndChain' || cand.kind === 'block' || cand.kind === 'blitz' || cand.kind === 'carry' || cand.kind === 'handoff'
           ? { threshold: Math.max(opts.threshold, 3e-4), maxLeaves: Math.min(opts.maxLeaves, 700) }
           : { threshold: opts.threshold, maxLeaves: opts.maxLeaves };
   let sumV = 0;
@@ -732,7 +784,7 @@ export function* think(s: GameState, team: TeamId, options: ThinkOptions): Gener
   // and special action; Blocks and Blitzes on the key opponents; the best of the rest by pre-screen.
   const always = new Set(['score', 'carry', 'ttm', 'vomit', 'handoff', 'pickup', 'secure']);
   // Passes are costly to enumerate (scatter and bounce chains): the two most promising only.
-  const caps: Record<string, number> = { block: 8, blitz: 6, pass: 2, foul: 2 };
+  const caps: Record<string, number> = { block: 8, blitz: 6, pass: 2, foul: 2, bomb: 2, contactSpecial: 8, ballAndChain: 4, punt: 4 };
   const used: Record<string, number> = {};
   const sorted = all.slice().sort((x, y) => y.prescore - x.prescore);
   const chosen: Candidate[] = [];
@@ -832,8 +884,14 @@ export function* think(s: GameState, team: TeamId, options: ThinkOptions): Gener
     // (Only moves that keep that support plan intact: supported gain about zero, not below.)
     top = ranked.filter((c) => (c.gainStatic ?? 0) > opts.minGain && (c.gain as number) > -opts.minGain).sort((x, y) => (y.gainStatic as number) - (x.gainStatic as number))[0];
   }
+  // With one score needed and no turns left for either team, passing up the
+  // last scoring shot ends the match in defeat. Positional gain has no value then.
+  const lastChance = !top && s.match && s.match.half >= 2 && !hz.ourNext && !hz.oppNext &&
+    s.teams[team].score + 1 === s.teams[b.opp].score;
+  if (lastChance) top = ranked.filter(c => (c.pTouchdown ?? 0) > 0)
+    .sort((a, b) => (b.pTouchdown ?? 0) - (a.pTouchdown ?? 0))[0];
   let obj = objective;
-  if (top && (top.pTouchdown ?? 0) >= 0.3 && obj.id !== 'score') obj = { id: 'score', urgent: true, why: `${pct(top.pTouchdown as number)} chance to score now` };
+  if (top && (lastChance || (top.pTouchdown ?? 0) >= 0.3) && obj.id !== 'score') obj = { id: 'score', urgent: true, why: `${pct(top.pTouchdown as number)} chance to score now` };
   const candidates = [...ranked, ...all.filter((c) => !ranked.includes(c))];
   if (!top) {
     return {
