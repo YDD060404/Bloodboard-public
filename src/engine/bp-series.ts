@@ -207,7 +207,7 @@ export function choiceError(series: BPSeries, id: string): string | null {
     return null;
   }
   if (card.kind === 'star' && card.stars.some(star => !starSupported(star))) return 'This Star Player’s special rule is unavailable.';
-  if (!card.line && theirs.includes(id)) return 'Already picked for this game.';
+  if (!card.line && (ours.includes(id) || theirs.includes(id))) return 'Already picked for this game.';
   if (ours.filter(pick => pick === id).length >= card.max) return 'Position quantity limit reached.';
   if (card.slots > step.count) return 'This pair needs two open slots in the current pick.';
   if (remaining(series, step.team) < card.cost + futureReserve(series) + startersReserve(series, step.team, card.slots)) {

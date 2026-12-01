@@ -45,6 +45,23 @@ test('the draft pool keeps origin profiles, every star, and the 15k fallback', (
   assert.equal(RESERVE_COST, 105_000);
 });
 
+test('ordinary linemen stay available to both seats and in subsequent games', () => {
+  const lineman = 'position:orc:lineman';
+  const s = newSeries('A');
+  fillStarters(s, () => lineman);
+  choose(s, lineman);
+  choose(s, lineman);
+  passBench(s);
+  passBench(s);
+  startRound(s);
+  assert.deepEqual(s.locked, []);
+  finishRound(s, { winner: 'A', score: { A: 1, B: 0 } });
+  beginNextRound(s);
+  skipBan(s);
+  skipBan(s);
+  assert.equal(choiceError(s, lineman), null);
+});
+
 test('two sets of public bans alternate around three and four player picks', () => {
   const s = newSeries('B');
   const order = [];
@@ -74,8 +91,10 @@ test('bans are local, pairs use two slots for one fee and reserves lock by roste
   choose(s, pair);
   assert.equal(pickedCount(s, 'B'), 2);
   assert.equal(draftSpent(s, 'B'), 250_000);
-  choose(s, humanBlitzer);
-  assert.match(choiceError(s, humanBlitzer)!, /quantity limit/);
+  const beforeDuplicate = structuredClone(s);
+  assert.throws(() => choose(s, humanBlitzer), /Already picked/);
+  assert.deepEqual(s, beforeDuplicate);
+  choose(s, FALLBACK_ID);
   choose(s, FALLBACK_ID);
   choose(s, FALLBACK_ID);
   assert.match(choiceError(s, pair)!, /Already picked/);
