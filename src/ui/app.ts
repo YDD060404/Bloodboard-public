@@ -74,7 +74,7 @@ export type SetupTool =
   | { kind: 'place'; team: TeamId; rosterId: string; positionId: string }
   | { kind: 'ball' };
 
-export type Screen = 'home' | 'board' | 'teams' | 'newMatch' | 'learn';
+export type Screen = 'home' | 'board' | 'teams' | 'newMatch' | 'learn' | 'bpSeries';
 
 /** What the board is being used for. */
 export type BoardCtx =
@@ -327,6 +327,7 @@ export class App {
   teamStore: PositionStore;
   progressStore: PositionStore;
   /** V7-11: the tactical-training attempt in progress (null when none). */
+  bp: import('./bp-series').BPWorkspace | null = null;
   training: import('./trainingui').TrainingSession | null = null;
   /** V7-05/12: the network match this client takes part in (null = a local game). */
   lan: import('./lanclient').LanSession | null = null;

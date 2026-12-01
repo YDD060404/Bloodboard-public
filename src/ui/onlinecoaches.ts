@@ -51,13 +51,13 @@ function savePairing(p: Pairing | null): void {
   try { if (p) localStorage.setItem(STORE_KEY, JSON.stringify(p)); else localStorage.removeItem(STORE_KEY); } catch { /* ignore */ }
 }
 
-async function call<T = Record<string, unknown>>(path: string, method = 'GET', body?: unknown, timeoutMs = 30000): Promise<T> {
+async function call<T = Record<string, unknown>>(path: string, method = 'GET', body?: unknown, timeoutMs = 30000, signal?: AbortSignal): Promise<T> {
   const p = oc.pairing;
   const res = await fetch((p?.endpoint ?? oc.endpoint) + path, {
     method,
     headers: { ...(p ? { Authorization: `Bearer ${p.capability}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: signal ?? AbortSignal.timeout(timeoutMs),
   });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
@@ -112,6 +112,7 @@ export async function adoptNativeBridge(): Promise<string | null> {
   oc.endpoint = endpoint;
   if (oc.pairing && oc.pairing.endpoint === endpoint) { try { await call('/status', 'GET', undefined, 4000); return null; } catch { /* stale capability: pair again below */ } }
   if (!info.pairingCode) return null;
+  if (oc.pairing?.endpoint !== endpoint) savePairing(null);
   try {
     const r = await call<{ capability: string }>('/pair', 'POST', { code: info.pairingCode }, 8000);
     savePairing({ endpoint, capability: r.capability });
@@ -210,3 +211,18 @@ export function onlineCoachesModal(app: App): HTMLElement {
 
 /** Test hook (UI flows): the panel's state without credentials. */
 export const onlineCoachesDebug = () => ({ paired: !!oc.pairing, reachable: oc.reachable, providers: oc.providers.map((p) => p.id), installed: oc.installed.length });
+
+/** The built-in tactical coach can send a board only to the paired bridge on this computer. */
+let pairingInFlight: Promise<string | null> | undefined;
+export async function tacticalBridge<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  loadPairing();
+  const native = (window as unknown as { __bloodboardBridge?: NativeBridgeInfo }).__bloodboardBridge;
+  if (native?.pairingCode) {
+    pairingInFlight ??= adoptNativeBridge().finally(() => { pairingInFlight = undefined; });
+    await pairingInFlight;
+  }
+  if (!oc.pairing || !/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(oc.pairing.endpoint)) {
+    throw new Error('请先在「Online coaches」连接本机桥。');
+  }
+  return call<T>(path, body === undefined ? 'GET' : 'POST', body, body === undefined ? 15000 : 305000, signal);
+}

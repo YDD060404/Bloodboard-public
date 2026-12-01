@@ -5,7 +5,7 @@ import { BLOCK_FACE_LABEL, blockFace, type BlockFace } from './dice';
 import { armourAndInjury, bothKnockedDown, blockSkillAvailable, crowdInjury, finishMultipleBlockInjuries, goDown, moveOffPitch, trapdoorCheck } from './injury';
 import { payMovement, pickUp } from './move';
 import { cheeringBonus, useCheeringBonus } from './match';
-import { lonerValue, mascotAvailable, mascotCaptainFree, mascotCheck, proAvailable, rerollFailedProCheck, rollTest, teamRerollsAvailable, useLeaderReroll, useTeamReroll, VETERAN_RULE } from './roll';
+import { checkLoner, lonerValue, mascotAvailable, mascotCaptainFree, mascotCheck, proAvailable, rerollFailedProCheck, rollTest, teamRerollsAvailable, useLeaderReroll, useTeamReroll, VETERAN_RULE } from './roll';
 import { R } from './rules';
 import { foulAppearance, pileDriver, targetReactions } from './reactions';
 import { BLOCKS_BEING_BLOCKED, gated, SKILL_BY_ID } from './skills';
@@ -348,7 +348,7 @@ function blockRerollOptions(ctx: Ctx, att: Player, def: Player, bc: BlockContext
   const s = ctx.s;
   const opts: DecisionOption[] = [];
   const tr = teamRerollsAvailable(ctx, att);
-  const lonerX = lonerValue(att);
+  const lonerX = lonerValue(att, s);
   if (tr.team) opts.push({ id: 'team', label: `Team Re-roll: re-roll all dice (${s.teams[att.team].rerolls} left)${lonerX ? ` — Loner ${lonerX}+` : ''}` });
   if (tr.leader) opts.push({ id: 'leader', label: `Leader Re-roll: re-roll all dice${lonerX ? ` — Loner ${lonerX}+` : ''}` });
   if (mascotAvailable(ctx, att.team)) opts.push({ id: 'mascot', label: `Team Mascot's Team Re-roll (D6 4+ first): re-roll all dice${lonerX ? ` — Loner ${lonerX}+` : ''}` });
@@ -372,7 +372,6 @@ function blockReroll(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: 
   let pool = ps.pool;
   const { whole, poolValue } = ps;
   const opts = ready ?? blockRerollOptions(ctx, att, def, bc, act, st, pool);
-  const lonerX = lonerValue(att);
   if (opts.length) {
     opts.push({ id: 'none', label: 'Keep these dice' });
     const ask = (options: DecisionOption[]) =>
@@ -402,13 +401,7 @@ function blockReroll(ctx: Ctx, att: Player, def: Player, bc: BlockContext, act: 
         ctx.emit('reroll', "Team Mascot's Team Re-roll used on the block dice.", { page: 144, title: 'Team Mascot' });
         if (faq2026(s)) mascotCaptainFree(ctx, att.team);
       }
-      let ok = true;
-      if (lonerX) {
-        const lr = ctx.roll({ dice: [6], interpret: ([n]) => (n >= lonerX ? 'S' : 'F'), cacheKey: `loner${lonerX}`, by: att.team, judge: (v) => (v === 'S' ? 1 : -1) });
-        ok = lr.value === 'S';
-        ctx.emit('roll', `Loner (${lonerX}+): rolled ${lr.faces[0]} — ${ok ? 're-roll allowed' : 'the Team Re-roll is lost'}.`, { page: 131, title: 'Loner' });
-      }
-      if (ok) {
+      if (checkLoner(ctx, att, 're-roll allowed')) {
         pool = rollPool(ctx, st.dice, whole);
         ctx.emit('roll', `Block dice re-rolled: ${poolText(pool)}.`, R.blockDice, { pool });
       }

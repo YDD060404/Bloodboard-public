@@ -15,7 +15,7 @@ import type { App } from './app';
 import { h } from './dom';
 import { E, type GameState, type MatchClock, type TeamId } from './engine-global';
 import { waitingFor } from '../ai/index';
-import { togglePause } from './computer';
+import { computerToAct, togglePause } from './computer';
 
 export const zeroClock = (): MatchClock => ({ totalMs: 0, A: 0, B: 0 });
 
@@ -35,7 +35,7 @@ function isMatchBoard(app: App): boolean {
 export function clockRunning(app: App): boolean {
   const g = app.game;
   return app.st.screen === 'board' && isMatchBoard(app) && g.phase !== 'fullTime' && !app.st.computer.paused &&
-    (!!app.lan?.active || !document.hidden && !app.localComputerSuspended);
+    (!!app.lan?.active || !app.localComputerSuspended && (!document.hidden || app.store.kind === 'native' && computerToAct(app)));
 }
 
 /** The side whose time is running now (null: nobody has to act — pre-game, between Drives). */

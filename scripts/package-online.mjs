@@ -8,7 +8,8 @@ const pkg=JSON.parse(readFileSync(join(root,'package.json'))),name='Broadboard-O
 const out=join(root,'output'),dest=join(out,name);mkdirSync(dest,{recursive:true});
 for(const dir of ['web','lan','scripts','deploy','verification'])mkdirSync(join(dest,dir),{recursive:true});
 cpSync(join(root,'dist/web'),join(dest,'web'),{recursive:true});
-for(const n of ['server.mjs','room.mjs','store.mjs','engine.mjs'])cpSync(join(root,'lan',n),join(dest,'lan',n));
+for(const n of ['server.mjs','room.mjs','store.mjs','engine.mjs','solo-ai.mjs','solo-ai-worker.mjs','bp-room.mjs','bp-fixture.mjs','bp-fixture-worker.mjs'])cpSync(join(root,'lan',n),join(dest,'lan',n));
+cpSync(join(root,'lan','Start BO3 Room.command'),join(dest,'Start BO3 Room.command'));
 cpSync(join(root,'scripts/launch-online.mjs'),join(dest,'scripts/launch-online.mjs'));
 for(const n of ['README.md','README.zh-CN.md','RELEASE_NOTES_'+pkg.version+'.md','ROADMAP.md','UPSTREAM.json','Launch Broadboard Online.command'])cpSync(join(root,n),join(dest,n));
 cpSync(join(root,'deploy/online.env.example'),join(dest,'deploy/online.env.example'));

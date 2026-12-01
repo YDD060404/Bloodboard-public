@@ -28,6 +28,16 @@ for (const roster of E.ROSTERS) {
   }
 }
 
+export function rosterArtIcon(roster: string, position: string, size: number): SVGSVGElement | null {
+  const key = roster + '/' + position;
+  const frame = spriteFrames[presentations[key]?.emptyFrame ?? key];
+  if (!frame) return null;
+  return s('svg', {
+    width: size, height: size, viewBox: frame.join(' '), 'aria-hidden': true,
+    'data-roster-art': key, style: 'image-rendering:pixelated',
+  }, s('image', { href: './sprites.webp', width: catalog.width, height: catalog.height }));
+}
+
 export function playerSpriteKey(player: Player, roster?: string): string | undefined {
   if (player.frog) return 'special/frog';
   if (player.star && (starFrame(player.star) || spriteFrames['star/' + player.star])) return 'star/' + player.star;

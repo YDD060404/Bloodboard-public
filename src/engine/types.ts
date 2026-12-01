@@ -452,6 +452,10 @@ export interface MatchOptions {
   rules: 'full' | 'introductory';
   /** Use extra time and a penalty shoot-out when this fixture needs a winner (p.83). */
   overtime?: boolean;
+  /** Shirt numbers selected to open a mixed-roster Sevens draft match. */
+  bpOpening?: Record<TeamId, number[]>;
+  /** Draft equipment: +1 on every Loner roll per Suppressant purchased for this game. */
+  bpLonerSuppressors?: Record<TeamId, number>;
   /**
    * A team coached by the interface's computer opponent, and its play style.
    * Recorded here so a saved match reopens with the same opponent; the rules

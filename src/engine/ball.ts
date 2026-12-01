@@ -514,7 +514,7 @@ export function solveBallChain(s: GameState, start: ChainStart, policy: { useSki
       if (m > 0) out.push({ p: m, next: bounceFrom(rr) });
     };
     const isActive = p.team === s.turn.active;
-    const lonerX = lonerValue(p);
+    const lonerX = lonerValue(p, s);
     const lonerP = lonerX ? d6AtLeastW(lonerX, testWeights(s, p.team, (f) => f >= lonerX)) : 1;
     const teamReroll = (m: number, rr: RR, retry: (mass: number, resources: RR) => void) => {
       if (!isActive || !policy.useTeamRerolls || (ffbParity(s, 16) && s.phase === 'kickoff')) return toBounce(m, rr);

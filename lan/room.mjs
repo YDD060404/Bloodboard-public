@@ -13,9 +13,11 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileStore } from './store.mjs';
+import { bpView, restoreBPRecord, settleBP } from './bp-room.mjs';
 
 export const PROTOCOL = 1;
 export const MAX_PENDING_IDS = 400;
+const POLL_PRESENCE_MS = 6000;
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const safeEq = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -51,14 +53,18 @@ export class Room {
     this.seats = { A: null, B: null }; // { name, tokenHash, since }
     this.spectators = new Map(); // tokenHash -> { name }
     this.subs = new Set(); // { seat, send }
+    this.pollPeers = { A: null, B: null };
     this.state = null; this.initial = null; this.rev = 0; this.cmds = []; this.createdAt = new Date().toISOString();
+    this.bp = null; this.bpAcks = new Map(); this.bpProgress = null;
     this.acks = new Map(); // commandId -> ack (bounded)
     this.fingerprint = engine.BUILD_FINGERPRINT;
     this.failedCodeAttempts = 0;
   }
 
-  get started() { return !!this.state; }
+  get started() { return !!this.state || !!this.bp; }
+  get inProgress() { return this.bp ? this.bp.series.phase !== 'complete' : !!this.state && this.state.phase !== 'fullTime'; }
   get completedAt() {
+    if (this.bp) return this.bp.completedAt;
     if (this.state?.phase !== 'fullTime') return null;
     const at = Date.parse(this.cmds.at(-1)?.at ?? '');
     return Number.isFinite(at) ? at : null;
@@ -74,8 +80,8 @@ export class Room {
   _later(f) { if (this._tx) this._tx.after.push(f); else f(); }
 
   // ---------------------------------------------------------------- transactions (write-ahead, all-or-nothing)
-  _snap() { return { state: this.state, initial: this.initial, rev: this.rev, cmds: this.cmds.length, acks: new Map(this.acks), seats: clone(this.seats), spectators: new Map(this.spectators), final: this._finalHistory }; }
-  _restore(n) { this.state = n.state; this.initial = n.initial; this.rev = n.rev; this.cmds.length = n.cmds; this.acks = n.acks; this.seats = n.seats; this.spectators = n.spectators; this._finalHistory = n.final; }
+  _snap() { return { state: this.state, initial: this.initial, rev: this.rev, cmds: this.cmds, cmdLength: this.cmds.length, acks: new Map(this.acks), bp: this.bp, bpAcks: new Map(this.bpAcks), seats: clone(this.seats), spectators: new Map(this.spectators), final: this._finalHistory }; }
+  _restore(n) { this.state = n.state; this.initial = n.initial; this.rev = n.rev; this.cmds = n.cmds; this.cmds.length = n.cmdLength; this.acks = n.acks; this.bp = n.bp; this.bpAcks = n.bpAcks; this.seats = n.seats; this.spectators = n.spectators; this._finalHistory = n.final; }
 
   /**
    * Run a synchronous state change (join, start, command) so that it becomes visible only AFTER its journal records are durable.
@@ -105,7 +111,7 @@ export class Room {
   }
 
   /** Rebuild a room from journal lines or a journal file (host restart / cold start). Tokens survive so clients reconnect; dice and pending decisions are reproduced by replay. */
-  static resume({ engine, code, journal, lines }) {
+  static resume({ engine, code, journal, lines, seed }) {
     if (!lines) {
       if (!existsSync(journal)) throw new Error(`journal not found: ${journal}`);
       lines = readFileSync(journal, 'utf8').split('\n').filter(Boolean);
@@ -114,12 +120,13 @@ export class Room {
     const head = lines.find((l) => l.k === 'room');
     if (!head) throw new Error('journal has no room header');
     if (!safeEq(head.codeHash, sha(code))) throw new Error('the room code does not match this journal');
-    const r = new Room({ engine, code, journal: null });
+    const r = new Room({ engine, code, journal: null, seed });
     r.createdAt = head.createdAt;
     for (const l of lines) {
       if (l.k === 'seat') r.seats[l.seat] = { name: l.name, tokenHash: l.tokenHash, since: l.at };
       else if (l.k === 'release') r.seats[l.seat] = null;
       else if (l.k === 'start') { r._begin(l.initial); }
+      else if (l.k === 'bp') { restoreBPRecord(r, l); }
       else if (l.k === 'cmd') {
         const res = r._apply(l.seat, l.kind, l.input, l.choice, l.commandId, true, l.at);
         if (!res.ok) throw new Error(`journal replay failed at rev ${l.rev}: ${res.message}`);
@@ -176,7 +183,7 @@ export class Room {
   release({ token }) {
     const seat = this.seatOf(token);
     if (!seat) return fail('unauthorized', 'Unknown seat token.');
-    if (seat !== 'S' && this.started && this.state.phase !== 'fullTime') return fail('match_in_progress', 'During a match, disconnect temporarily or ask Player 1 to archive and restart.');
+    if (seat !== 'S' && this.inProgress) return fail('match_in_progress', 'During a match, disconnect temporarily or ask Player 1 to archive and restart.');
     if (seat === 'S') this.spectators.delete(sha(token));
     else { this.seats[seat] = null; this._write({ k: 'release', seat, at: new Date().toISOString() }); }
     this._later(() => {
@@ -209,6 +216,7 @@ export class Room {
     const errs = E.validateState(state);
     if (errs.length) return fail('bad_state', `The match state is not valid: ${errs.slice(0, 3).join('; ')}`);
     if (!state.match) return fail('bad_state', 'Only full matches can be played over the network (a match set-up with two teams).');
+    if (state.match.options?.bpOpening) return fail('bad_state', 'Use the series room to start an All-Star BO3 fixture.');
     if (state.log.length || state.phase !== 'pregame') return fail('bad_state', 'The match must be at its start (pre-game) with no recorded actions.');
     if (state.rulesEdition !== undefined && state.rulesEdition !== 'faq2026') return fail('bad_state', `Unsupported rules edition "${state.rulesEdition}".`);
     const c = this.compat({ protocol: PROTOCOL, rulesHash: this.fingerprint.rulesHash, engineVersion: this.fingerprint.version, editions: ['faq2026'] }); void c;
@@ -236,9 +244,16 @@ export class Room {
     const key = `${seat}:${c.commandId}`;
     const prior = this.acks.get(key);
     if (prior) return { ...prior, duplicate: true };
+    if (this.bp) {
+      if (this.bp.series.phase !== 'playing' || this.bp.mode !== 'manual')
+        return fail('forbidden', 'The series is not currently accepting manual match actions.');
+      if (c.matchId !== this.state?.match?.matchId)
+        return fail('stale', 'This command belongs to another fixture.', { rev: this.rev });
+    }
     if (c.baseRev !== this.rev) return fail('stale', `Your view is out of date (you sent revision ${c.baseRev}; the match is at ${this.rev}). Resynchronise and decide again.`, { rev: this.rev });
     const res = this._apply(seat, c.kind, c.input, c.choice, c.commandId, false);
     if (res.ok) { this.acks.set(key, { ok: true, rev: res.rev, status: res.status }); if (this.acks.size > MAX_PENDING_IDS) this.acks.delete(this.acks.keys().next().value); }
+    if (res.ok && this.bp && this.state.phase === 'fullTime') settleBP(this, this.state);
     return res;
   }
 
@@ -281,21 +296,38 @@ export class Room {
 
   /** The state as sent in an update: public, and without the log (the receiver appends `logEntries` to the log it already has). */
   _wire(state) { const p = publicState(state); return { ...p, log: [] }; }
+  _publicState(state) { return publicState(state); }
 
   // ---------------------------------------------------------------- views
   snapshot(seat) {
     const E = this.E;
     const st = this._txSnap ? this._txSnap.state : this.state; // the last durable state while a write is in flight
     const rev = this._txSnap ? this._txSnap.rev : this.rev;
+    const bp = bpView(this);
     return {
-      type: 'snapshot', protocol: PROTOCOL, room: this.id, seat, rev, started: !!st,
+      type: 'snapshot', protocol: PROTOCOL, room: this.id, seat, rev, started: !!st || !!bp,
       seats: this.seatsView(), engine: { version: this.fingerprint.version, rulesHash: this.fingerprint.rulesHash },
-      ...(st ? { state: publicState(st), waitingFor: E.waitingFor(st), over: st.phase === 'fullTime' } : {}),
+      ...(bp ? { bp, over: bp.series.phase === 'complete' } : st ? { state: publicState(st), waitingFor: E.waitingFor(st), over: st.phase === 'fullTime' } : {}),
     };
   }
 
+  _connected(seat) {
+    const poll = this.pollPeers[seat];
+    return [...this.subs].some(s => s.seat === seat) ||
+      (!!poll && poll.tokenHash === this.seats[seat]?.tokenHash && poll.until > Date.now());
+  }
+
+  /** A tunnel may carry snapshots without an open event stream. */
+  notePoll(seat) {
+    const tokenHash = this.seats[seat]?.tokenHash;
+    if (!tokenHash) return;
+    const connected = this._connected(seat);
+    this.pollPeers[seat] = { tokenHash, until: Date.now() + POLL_PRESENCE_MS };
+    if (!connected) this._presence();
+  }
+
   seatsView() {
-    const connected = (s) => [...this.subs].some((x) => x.seat === s);
+    const connected = seat => this._connected(seat);
     return { A: this.seats.A ? { name: this.seats.A.name, connected: connected('A') } : null, B: this.seats.B ? { name: this.seats.B.name, connected: connected('B') } : null, spectators: [...this.subs].filter((x) => x.seat === 'S').length };
   }
 
@@ -315,7 +347,7 @@ export class Room {
 
   /** The canonical match history (verified by re-execution), or the reason there is none yet. */
   history({ partial = false } = {}) {
-    if (!this.started) return fail('not_started', 'The match has not started.');
+    if (!this.state) return fail('not_started', 'The match has not started.');
     if (this._txSnap) return fail('busy', 'The last move is being saved; try again in a moment.');
     // A canonical history carries the match's dice seed (that is what makes it verifiable). Handing it out mid-match would hand out the future
     // dice, so players get it only at full time. The host's journal on its own disk is the save/resume mechanism; `partial` is for the host process and tests.

@@ -14,11 +14,11 @@ export function starPresentation(id: string | undefined) {
   return id === undefined ? undefined : presentations[id];
 }
 
-export function starArtIcon(id: string | undefined): SVGSVGElement | null {
+export function starArtIcon(id: string | undefined, size = 28): SVGSVGElement | null {
   const frame = starFrame(id);
   if (!frame) return null;
   return s('svg', {
-    width: 28, height: 28, viewBox: frame.join(' '), overflow: 'hidden',
+    width: size, height: size, viewBox: frame.join(' '), overflow: 'hidden',
     'aria-hidden': true, 'data-star-art': id,
     style: 'vertical-align:middle;margin-inline-end:.3em;image-rendering:pixelated',
   }, s('image', starAtlas));

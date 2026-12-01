@@ -18,6 +18,16 @@ Two coaches on two devices play one match. One computer runs the **match server*
 4. Player 1 presses **Set up the match…** and uses the normal Exhibition/Tournament set-up (both players Human; rosters, skills, inducements and house rules are whatever Player 1 chooses and are what both coaches get), then **Start match**. The server replaces the dice seed with its own and sends both coaches the public state.
 5. Play. The coach whose move it is gets the controls; the other sees *Waiting for the other coach…*. A decision addressed to the defender during the opponent's Turn goes to the defender's device. At full time either player can **Download verified history** (a canonical `bloodboard-history` file: it replays and verifies like any match; see `docs/HISTORY_FORMAT.md`).
 
+## Host an All-Star BO3 from the Mac release
+
+Open **Start BO3 Room.command** beside the installed app. Pick **R** for a temporary remote HTTPS invitation or **L** for a trusted Wi-Fi or private VPN. The host needs Node.js 22 or newer. Remote mode uses the bundled Cloudflare executable when present, then checks the system for an installed `cloudflared`. The launcher displays the browser address and private room code. Share them with the other player directly.
+
+Both players open the supplied browser address, enter the code, and choose **Player 1 (host)** or **Player 2**. In the Network window, the host opens **All-Star BO3**. Each player owns their side of the draft and squad. Both players confirm before each fixture. The host can choose a hand-played match with both seats on the board, or watch the server's Balanced coaches play both teams. The room records the full-time result before advancing to the next draft. The same URL and saved seat reconnect to a running series.
+
+Keep the launcher terminal open while playing. Ctrl-C stops the locally hosted room and temporary tunnel. The private room journal is kept under `~/Library/Application Support/Bloodboard/BO3 Rooms/`. The terminal shows the room code separately. The temporary HTTPS address changes each time a tunnel is opened. Keep the `?poll=1` suffix on Quick Tunnel invitations so the page uses periodic snapshots. [Cloudflare Quick Tunnel transport limits](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+
+From Terminal, `--lan` and `--remote` make the choice without a prompt. With an existing HTTPS reverse proxy, pass `--public-url https://your-host.example --port 8787` and point that proxy at `127.0.0.1:8787`.
+
 ## Rules of the protocol (all implemented and tested)
 
 - **Authority and ownership.** Actions are accepted only from the seat whose move it is (`waitingFor`), decisions only from the seat they are addressed to; pre-game/next-Drive steps from either player; spectators never. Coach changes are refused (a coach/adviser taking over needs the owner's permission and is not part of this release).

@@ -1,4 +1,5 @@
 import { uiIcon } from './ui-art';
+import { bpText, openBP } from './bp-series';
 /** Home screen (choose a mode) and the Learn screen (course lists with progress). */
 import type { App } from './app';
 import { h } from './dom';
@@ -128,6 +129,12 @@ export function renderHome(app: App): HTMLElement {
     h('div', { class: 'modecard online-room-card' }, h('h2', null, uiIcon('network'), 'Play with a friend'), h('p', null, 'Open the same server address on both devices. Player 1 sets up the match; Player 2 joins with the private room code.'), h('button', { class: 'btn primary', id: 'online-room-open', onclick: () => openLan(app) }, app.lan ? 'Manage my room' : 'Join / reconnect'), h('p', { class: 'small muted' }, 'Temporary disconnect keeps your seat. The host can archive an unfinished match and open a fresh room.')),
     cont ? h('div', { class: 'btnrow center' }, cont) : null,
     h('div', { class: 'modes quickrow' }, quickCard(app)),
+    h('div', { class: 'modecard bp-home-card' },
+      h('h2', null, uiIcon('star'), bpText('All-Star BO3', '全明星 BO3')),
+      h('p', null, bpText('Draft both Sevens squads. Balanced plays the matches. 3000k per side for the series.', '手动为双方禁选，Balanced 自动对战。每队三局共用 3000k。')),
+      h('button', { class: 'btn primary', id: 'mode-bp-series', onclick: () => openBP(app) },
+        app.bp ? bpText('Open series', '继续全明星 BO3') : bpText('Draft a series', '开始全明星 BO3')),
+      h('button', { class: 'btn', id: 'mode-bp-network', onclick: () => openLan(app) }, bpText('Network BO3', '远程联机'))),
     h(
       'div',
       { class: 'modes' },

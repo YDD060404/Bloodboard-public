@@ -1,7 +1,9 @@
-import { existsSync } from 'node:fs';
 // Playwright is a developer-only dependency (npm install --save-dev playwright).
 // PLAYWRIGHT_MODULE can point at another installation.
 const pw = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 const { chromium } = pw.default ?? pw;
 export async function launchTestBrowser() {
   const isMac = process.platform === 'darwin';
@@ -20,8 +22,8 @@ export async function launchTestBrowser() {
 
 export const SQ = 34, MARGIN = 22, W = 26, H = 15;
 export async function open(opts = {}) {
-  const url = 'file://' + process.cwd() + '/dist/web/index.html';
-  const browser = await chromium.launch();
+  const url = pathToFileURL(resolve(process.env.BB_WEB_DIR ?? 'dist/web', 'index.html')).href;
+  const browser = await launchTestBrowser();
   const page = await browser.newPage({ viewport: { width: opts.width ?? 1470, height: opts.height ?? 920 }, deviceScaleFactor: opts.dpr ?? 1 });
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${m.type()}: ${m.text()}`); });
@@ -39,11 +41,12 @@ export async function open(opts = {}) {
 }
 export async function sqPoint(page, x, y) {
   // The board is re-rendered often; retry if it was replaced between the two reads.
+  const pitch = page.locator('.pitchhost > svg.pitch');
   let box = null;
   let vbAttr = null;
   for (let i = 0; i < 20 && (!box || !vbAttr); i++) {
-    box = await page.locator('.pitchhost svg').boundingBox().catch(() => null);
-    vbAttr = await page.locator('.pitchhost svg').getAttribute('viewBox').catch(() => null);
+    box = await pitch.boundingBox().catch(() => null);
+    vbAttr = await pitch.getAttribute('viewBox').catch(() => null);
     if (!box || !vbAttr) await page.waitForTimeout(50);
   }
   const vb = vbAttr.split(/\s+/).map(Number);

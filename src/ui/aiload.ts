@@ -1,3 +1,4 @@
+import { TACTICAL_COACH } from './tactical-id';
 /**
  * V5.5: reading the AI folder — the AI files (parameter files *.json and strategy modules *.js) — into the one list
  * the game offers wherever a computer coach is chosen: Player 1, Player 2, computer v computer, the advisory coach
@@ -89,7 +90,7 @@ export async function loadAIFolder(app: App): Promise<void> {
     if (seen.has(x.id)) x.errors = [`Another AI file already uses the id "${x.id}".`];
     seen.add(x.id);
   }
-  setLoadedCoaches(entries);
+  setLoadedCoaches([...entries.filter((entry) => entry.id !== TACTICAL_COACH.id), TACTICAL_COACH]);
   lastReport = reports;
   // Older version-specific AI folders: never read as a second source; if they still hold files the shared folder lacks, say so once.
   if (native && typeof (s as unknown as { legacyAI?: unknown }).legacyAI === 'function') {

@@ -1,3 +1,6 @@
+import { TACTICAL_COACH } from './tactical-id';
+import { tacticalPicker } from './tactical';
+import { tacticalDraft } from './tactical-draft';
 /**
  * V5.5: one set-up for every match — League, Tournament, Exhibition (11-a-side or Sevens) and the All-Star Match
  * (a custom Exhibition variant).
@@ -154,8 +157,12 @@ export interface PrebuiltSide { team: TeamDef; reports: StageReport[] }
 /** The team an AI-build side would get from the built-in baseline (the preview, and the explicit fallback of every stage). */
 function aiPreview(mode: SetupMode, cfg: ModeCfg, key: 'p1' | 'p2', s: SideCfg): { team: TeamDef | null; notes: string[]; errors: string[] } {
   const play = mode === 'tournament' ? 'tournament' : 'exhibition';
+  const tactical = resolveAI(s, cfg.format, []) === TACTICAL_COACH;
+  const notes = [tactical
+    ? (s.aiRoster ? '开赛时由所选模型决定种族和名单。' : '开赛时由所选模型为指定种族编制名单。')
+    : `AI Build: ${s.aiRoster ? 'the AI chooses the roster and ' : ''}builds this team when the match starts. The team shown is the built-in legal baseline — used if the AI file has no builder or its team is not legal.`];
+  if (tactical) return { team: null, notes, errors: [] };
   const r = aiRosterFor(mode, cfg, key, s);
-  const notes = [`AI Build: ${s.aiRoster ? 'the AI chooses the roster and ' : ''}builds this team when the match starts. The team shown is the built-in legal baseline — used if the AI file has no builder or its team is not legal.`];
   if (r.note) notes.push(r.note);
   const ros = r.rosterId ? E.ROSTER_BY_ID[r.rosterId] : null;
   if (!r.rosterId || !ros) return { team: null, notes, errors: [s.aiRoster ? `No roster can be drafted for this format${mode === 'tournament' ? ' and Tier' : ''} and budget. Choose a roster yourself or another team source.` : `${E.ROSTER_BY_ID[s.roster]?.name ?? 'This roster'} cannot be drafted for this format${mode === 'tournament' ? ' (Tournament teams need a Tier)' : ''} and budget. Choose another roster.`] };
@@ -306,7 +313,9 @@ export function startFromSetup(app: App, mode: SetupMode, cfg: ModeCfg = modeCfg
   app.st.computer.advisorAi = cfg.advisor;
   app.savePrefs();
   const who = cpuTeams.length === 2 ? 'Computer v computer — watch, pause or change the speed in the computer card.' : cpuTeams.length === 1 ? `${human[0] === 'A' ? 'You are Player 1' : 'You are Player 2'} against the computer.` : 'Two coaches on this computer (hot-seat).';
-  app.toast(`${cfg.format === 'sevens' ? 'Blood Bowl Sevens ' : ''}${MODE_LABEL[mode]} match. ${who}`);
+  const built = (['p1', 'p2'] as const).filter(k => prebuilt[k]?.reports.some(r => r.coach === TACTICAL_COACH.id))
+    .map(k => SIDE[k].label + ' AI：' + prebuilt[k]!.team.name);
+  app.toast(`${cfg.format === 'sevens' ? 'Blood Bowl Sevens ' : ''}${MODE_LABEL[mode]} match. ${who}${built.length ? ' ' + built.join(' · ') : ''}`);
   return [];
 }
 
@@ -315,7 +324,20 @@ export function startFromSetup(app: App, mode: SetupMode, cfg: ModeCfg = modeCfg
  * team construction → engine validation (3 correction attempts) → built-in baseline on any failure. Sides without AI Build
  * start exactly as before. Reports are kept on `window.bloodboardLifecycle` and shown in the first toast.
  */
+const pendingSetup = new WeakMap<App, string>();
+
 export async function startFromSetupAsync(app: App, mode: SetupMode, cfg: ModeCfg = modeCfg(mode)): Promise<string[]> {
+  if (pendingSetup.has(app)) return [];
+  pendingSetup.set(app, '正在准备比赛…');
+  try {
+    return await buildAndStart(app, mode, cfg);
+  } finally {
+    pendingSetup.delete(app);
+    app.emit();
+  }
+}
+
+async function buildAndStart(app: App, mode: SetupMode, cfg: ModeCfg): Promise<string[]> {
   ensureTeamsLoaded(app);
   const sides = (['p1', 'p2'] as const).filter((k) => usesAiBuild(mode, cfg[k]));
   if (!sides.length) return startFromSetup(app, mode, cfg);
@@ -323,9 +345,37 @@ export async function startFromSetupAsync(app: App, mode: SetupMode, cfg: ModeCf
   const play = mode === 'tournament' ? 'tournament' : 'exhibition';
   const log: Array<{ side: string; reports: StageReport[] }> = [];
   const chosen: Partial<Record<'p1' | 'p2', string>> = {};
+  const initial = JSON.stringify(cfg);
+  const { screen, ctx, setupMode, quickEdit } = app.st;
+  const stale = () => app.st.screen !== screen || app.st.ctx !== ctx || app.st.setupMode !== setupMode ||
+    app.st.quickEdit !== quickEdit || JSON.stringify(cfg) !== initial;
   for (const k of sides) {
     const s = cfg[k];
     const ai = resolveSide(mode, cfg, k).ai;
+    const other = k === 'p1' ? 'p2' : 'p1';
+    const blind = sides.includes(other) && cfg[other].aiRoster && s.aiRoster;
+    if (ai === TACTICAL_COACH) {
+      try {
+        const built = await tacticalDraft({
+          team: SIDE[k].team, roster: s.aiRoster ? null : s.roster, play,
+          opponent: blind ? null : chosen[other] ?? resolveSide(mode, cfg, other).team?.rosterId ?? null,
+          budget: cfg.budget, budgetCustom: cfg.budgetCustom, skills: cfg.autoSkills,
+          tier: !s.aiRoster && play === 'tournament' ? tierFor(cfg.format, s.roster, s.tier).tier : undefined,
+          stale, progress: stage => {
+            pendingSetup.set(app, (k === 'p1' ? '玩家 1' : '玩家 2') + (stage === 'roster' ? ' 正在选择种族…' : ' 正在编制球队…'));
+            app.emit();
+          },
+        });
+        if (stale()) return [];
+        chosen[k] = built.team.rosterId;
+        prebuilt[k] = built;
+        log.push({ side: k, reports: built.reports });
+      } catch (error) {
+        if (stale()) return [];
+        return [SIDE[k].label + ' 的战术教练未能完成赛前选队。' + (error as Error).message];
+      }
+      continue;
+    }
     const entry = ai && ai.kind === 'strategy' ? ai : null;
     const deps = { spawn: browserSpawn, note: (why: string) => app.toast(why) };
     const reports: StageReport[] = [];
@@ -335,8 +385,7 @@ export async function startFromSetupAsync(app: App, mode: SetupMode, cfg: ModeCf
     let league: string | undefined;
     let favoured: string | undefined;
     if (s.aiRoster) {
-      const other = k === 'p1' ? 'p2' : 'p1';
-      const r = await chooseRoster(deps, { format: cfg.format, play, budget: aiRosterFor(mode, cfg, k, s).budget, mode: sides.includes(other) && other === 'p2' ? 'blind' : 'sequential', opponentRoster: chosen[other] ?? (cfg[other].source !== 'saved' ? cfg[other].roster : null), entry, deterministic: false, rand: Math.random });
+      const r = await chooseRoster(deps, { format: cfg.format, play, budget: aiRosterFor(mode, cfg, k, s).budget, mode: blind ? 'blind' : 'sequential', opponentRoster: chosen[other] ?? resolveSide(mode, cfg, other).team?.rosterId ?? null, entry, deterministic: false, rand: Math.random });
       reports.push(r.report);
       rosterId = r.choice.rosterId; league = r.choice.league; favoured = r.choice.favoured;
     }
@@ -355,6 +404,7 @@ export async function startFromSetupAsync(app: App, mode: SetupMode, cfg: ModeCf
     prebuilt[k] = { team: built.team, reports };
     log.push({ side: k, reports });
   }
+  if (stale()) return [];
   (window as unknown as { bloodboardLifecycle?: unknown }).bloodboardLifecycle = log;
   return startFromSetup(app, mode, cfg, prebuilt);
 }
@@ -424,6 +474,7 @@ function sidePanel(app: App, mode: SetupMode, cfg: ModeCfg, key: 'p1' | 'p2', re
         h('button', { class: 'btn small ghost', id: `${key}-ai-toggle`, 'aria-expanded': open ? 'true' : 'false', title: 'About this AI file, the AI folder and invalid files', onclick: () => { aiOpen[key] = !open; app.emit(); } }, open ? 'Less ▾' : 'More ▸'),
       ),
     );
+    if (ai === TACTICAL_COACH) box.appendChild(tacticalPicker(app,key === 'p1' ? 'A' : 'B'));
     if (!usable.length || open) {
       box.appendChild(
         h(
@@ -434,7 +485,7 @@ function sidePanel(app: App, mode: SetupMode, cfg: ModeCfg, key: 'p1' | 'p2', re
                 'p',
                 { class: 'small' },
                 h('b', null, `${ai.name} ${ai.version}`),
-                h('span', { class: 'muted' }, ` · id ${ai.id} · ${ai.kind === 'strategy' ? 'strategy module (its own decision logic, run in an isolated worker)' : `parameter file of the built-in ${ai.implementation === 'bloodboard' ? 'Bloodboard' : ai.implementation} algorithm`}${ai.source ? ` · ${ai.source}` : ''}`),
+                h('span', { class: 'muted' }, ` · id ${ai.id} · ${ai === TACTICAL_COACH ? '本机配对桥 · 七人制战术工作流' : ai.kind === 'strategy' ? 'strategy module (its own decision logic, run in an isolated worker)' : `parameter file of the built-in ${ai.implementation === 'bloodboard' ? 'Bloodboard' : ai.implementation} algorithm`}${ai.source ? ` · ${ai.source}` : ''}`),
                 h('br'),
                 ai.description,
               )
@@ -473,9 +524,14 @@ function sidePanel(app: App, mode: SetupMode, cfg: ModeCfg, key: 'p1' | 'p2', re
           h('span', { class: 'flabel' }, 'Race / roster'),
           h(
             'select',
-            { id: `${key}-roster`, onchange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; if (v) set({ roster: v, tier: null, aiRoster: false, ...(s.source === 'saved' ? { rosterFilter: v, teamId: '' } : {}) }); else remember(app); } },
+            { id: `${key}-roster`, onchange: (e: Event) => {
+              const v = (e.target as HTMLSelectElement).value;
+              if (v === '*ai') set({ source: 'ai', aiRoster: true, tier: null });
+              else if (v) set({ roster: v, tier: null, aiRoster: false, ...(s.source === 'saved' ? { rosterFilter: v, teamId: '' } : {}) });
+              else set({ rosterFilter: '', teamId: '' });
+            } },
             s.source === 'saved' ? h('option', { value: '', selected: !s.rosterFilter }, 'Any roster') : null,
-            usesAiBuild(mode, s) && s.aiRoster ? h('option', { value: '', selected: true }, '— the AI chooses when the match starts —') : null,
+            aiOk ? h('option', { value: '*ai', selected: usesAiBuild(mode, s) && s.aiRoster }, 'AI chooses') : null,
             rostersByName().map((r) => h('option', { value: r.id, selected: r.id === (s.source === 'saved' ? s.rosterFilter : usesAiBuild(mode, s) && s.aiRoster ? '' : s.roster) }, r.name)),
           ),
         ),
@@ -498,7 +554,7 @@ function sidePanel(app: App, mode: SetupMode, cfg: ModeCfg, key: 'p1' | 'p2', re
         ),
       );
     } else {
-      if (mode === 'tournament') {
+      if (mode === 'tournament' && !(usesAiBuild(mode, s) && s.aiRoster)) {
         const t = tierFor(cfg.format, s.roster, s.tier);
         const info = E.tierInfo(s.roster, cfg.format);
         box.appendChild(
@@ -699,7 +755,7 @@ function difficultyControl(app: App, cfg: ModeCfg, mode: SetupMode): HTMLElement
 
 /** The advisory coach: the AI file that gives AI Focus advice and takes over when asked (changeable in the match). */
 function advisorField(app: App, cfg: ModeCfg): HTMLElement {
-  const usable = usableCoaches(cfg.format).filter((c) => c.id === 'bloodboard-balanced' || c.id === 'hopeful-1-5-9-gpt');
+  const usable = usableCoaches(cfg.format).filter((c) => c === TACTICAL_COACH || c.id === 'bloodboard-balanced' || c.id === 'hopeful-1-5-9-gpt');
   const chosen = coachById(cfg.advisor);
   const cur = chosen && usable.includes(chosen) ? chosen : fallbackCoach(cfg.format);
   return h(
@@ -709,6 +765,7 @@ function advisorField(app: App, cfg: ModeCfg): HTMLElement {
     usable.length
       ? h('select', { id: 'setup-advisor', onchange: (e: Event) => { cfg.advisor = (e.target as HTMLSelectElement).value; remember(app); } }, usable.map((c) => h('option', { value: c.id, selected: cur?.id === c.id }, `${c.name} ${c.version}`)))
       : h('span', { class: 'small warn' }, 'No AI file is installed.'),
+    cur === TACTICAL_COACH ? tacticalPicker(app,'advisor') : null,
     h('span', { class: 'hint' }, 'Any installed AI file, whoever coaches the teams. Its advice is read-only; during the match you can change it, and let it take over for one activation, the rest of a Turn or until you take control back.'),
   );
 }
@@ -912,7 +969,7 @@ export function renderMatchSetup(app: App): HTMLElement {
         'div',
         { class: 'btnrow' },
         h('button', { class: 'btn primary', id: 'quick-done', onclick: () => { setActiveQuick(qp.id); quickSnapshot = null; setupErrors = []; app.toast(`Quick Match saved: ▶ Quick Match now starts “${qp.name}”.`); home(); } }, 'Save Quick Match'),
-        h('button', { class: 'btn', id: 'quick-save-start', disabled: errs.length > 0, title: errs[0] ?? 'Save, then start this match now', onclick: () => { setActiveQuick(qp.id); quickSnapshot = null; start(); } }, 'Save & start'),
+        h('button', { class: 'btn', id: 'quick-save-start', disabled: pendingSetup.has(app) || errs.length > 0, title: errs[0] ?? 'Save, then start this match now', onclick: () => { setActiveQuick(qp.id); quickSnapshot = null; start(); } }, pendingSetup.get(app) ?? 'Save & start'),
         quickSnapshot?.id === qp.id
           ? h('button', { class: 'btn ghost', id: 'quick-revert', title: 'Put the preset back as it was when you opened it', onclick: () => { qp.mode = quickSnapshot!.mode; qp.cfg = JSON.parse(JSON.stringify(quickSnapshot!.cfg)) as ModeCfg; qp.name = quickSnapshot!.name; saveSetupStore(); app.set({ setupMode: qp.mode }); app.toast('The Quick Match preset is back as it was.'); } }, '↶ Revert changes')
           : null,
@@ -921,7 +978,7 @@ export function renderMatchSetup(app: App): HTMLElement {
     : h(
         'div',
         { class: 'btnrow' },
-        h('button', { class: 'btn primary', id: 'start-match', disabled: errs.length > 0, title: errs[0] ?? 'Start the match', onclick: start }, cfg.p1.controller === 'computer' && cfg.p2.controller === 'computer' ? 'Start — watch the computer play itself' : 'Start match'),
+        h('button', { class: 'btn primary', id: 'start-match', disabled: pendingSetup.has(app) || errs.length > 0, title: errs[0] ?? 'Start the match', onclick: start }, pendingSetup.get(app) ?? (cfg.p1.controller === 'computer' && cfg.p2.controller === 'computer' ? 'Start — watch the computer play itself' : 'Start match')),
         h('button', { class: 'btn', id: 'setup-teams', onclick: () => app.set({ screen: 'teams', teamKind: kindOf(mode), teamFormat: cfg.format, teamEdit: null }) }, 'Manage teams'),
         h(
           'button',

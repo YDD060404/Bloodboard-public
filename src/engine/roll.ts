@@ -187,8 +187,28 @@ export function proAvailable(ctx: Ctx, p: Player): boolean {
   return !!a && a.playerId === p.id && !a.proUsed && canUse(p, 'pro');
 }
 
-export function lonerValue(p: Player): number | undefined {
-  return hasSkill(p, 'loner') ? skillValue(p, 'loner') ?? 4 : undefined;
+export function lonerSuppressorBonus(s: GameState, p: Player): number {
+  return s.match?.options.bpLonerSuppressors?.[p.team] ?? 0;
+}
+
+/** The raw face needed after the team's equipment bonus. Natural 1 still fails and natural 6 passes. */
+export function lonerValue(p: Player, s?: GameState): number | undefined {
+  if (!hasSkill(p, 'loner')) return undefined;
+  const printed = skillValue(p, 'loner') ?? 4;
+  const bonus = s ? lonerSuppressorBonus(s, p) : 0;
+  return bonus ? Math.max(2, Math.min(6, printed - bonus)) : printed;
+}
+
+export function checkLoner(ctx: Ctx, p: Player, successText: string): boolean {
+  const target = lonerValue(p, ctx.s);
+  if (!target) return true;
+  const result = ctx.roll({ dice: [6], interpret: ([n]) => (n >= target ? 'S' : 'F'), cacheKey: `loner${target}`, by: p.team, judge: (v) => (v === 'S' ? 1 : -1) });
+  const ok = result.value === 'S';
+  const bonus = lonerSuppressorBonus(ctx.s, p);
+  const printed = skillValue(p, 'loner') ?? 4;
+  const applied = bonus ? ` + ${bonus} (Loner Suppressant)` : '';
+  ctx.emit('roll', `Loner (${printed}+): rolled ${result.faces[0]}${applied} — ${ok ? successText : 'the Team Re-roll is lost'}.`, { page: 131, title: 'Loner' });
+  return ok;
 }
 
 /** Spend a chosen Team Re-roll and, if necessary, check Loner. The Mascot's 4+ has already succeeded. */
@@ -196,11 +216,7 @@ export function grantTestTeamReroll(ctx: Ctx, p: Player, choice: string): boolea
   if (choice === 'team') useTeamReroll(ctx, p.team);
   else if (choice === 'leader') useLeaderReroll(ctx, p.team);
   else if (faq2026(ctx.s)) mascotCaptainFree(ctx, p.team);
-  const lonerX = lonerValue(p);
-  if (!lonerX) return true;
-  const lr = ctx.roll({ dice: [6], interpret: ([n]) => (n >= lonerX ? 'S' : 'F'), cacheKey: `loner${lonerX}`, by: p.team, judge: (v) => (v === 'S' ? 1 : -1) });
-  ctx.emit('roll', `Loner (${lonerX}+): rolled ${lr.faces[0]} — ${lr.value === 'S' ? 'the re-roll can be used' : 'the Team Re-roll is lost'}.`, { page: 131, title: 'Loner' });
-  return lr.value === 'S';
+  return checkLoner(ctx, p, 'the re-roll can be used');
 }
 
 export function testTeamRerollOptions(ctx: Ctx, p: Player, what: string): DecisionOption[] {
@@ -218,7 +234,7 @@ export function rerollFailedProCheck(ctx: Ctx, p: Player): boolean {
   for (;;) {
     const options = testTeamRerollOptions(ctx, p, 'Pro check');
     if (!options.length) return false;
-    const loner = lonerValue(p);
+    const loner = lonerValue(p, ctx.s);
     const choice = ctx.ask({
       type: 'reroll', team: p.team, rule: R.rerolls,
       prompt: `${label(p)} failed Pro. Re-roll the Pro check (3+)${loner ? ` after a Loner ${loner}+ check` : ''}?`,
@@ -461,7 +477,7 @@ export function rollTest(ctx: Ctx, spec: TestSpec): TestResult {
     if (veteranRerollFor(spec)) options.push({ id: 'veteran', label: 'Use the Veteran re-roll (once per game)' });
     if (starRr && starReady(ctx.s, spec.player, starRr.id)) options.push({ id: 'star', label: `Re-roll with ${starRr.what}` });
     const tr = teamRerollsAvailable(ctx, spec.player);
-    const lonerX = lonerValue(spec.player);
+    const lonerX = lonerValue(spec.player, ctx.s);
     if (spec.teamReroll && tr.team) {
       options.push({ id: 'team', label: `Use a Team Re-roll (${ctx.s.teams[spec.player.team].rerolls} left)${lonerX ? ` — Loner ${lonerX}+ check` : ''}` });
     }
@@ -555,7 +571,7 @@ function recordStep(ctx: Ctx, spec: TestSpec, outcomeOf: (n: number, m: number) 
     q = 1;
   }
   const tr = teamRerollsAvailable(ctx, spec.player);
-  const lonerX = lonerValue(spec.player);
+  const lonerX = lonerValue(spec.player, ctx.s);
   const mascot = mascotAvailable(ctx, spec.player.team);
   const lonerPass = lonerX ? d6AtLeastW(lonerX, testWeights(ctx.s, spec.player.team, (f) => f >= lonerX)) : 1;
   const mascotPass = mascot ? d6AtLeastW(4, testWeights(ctx.s, spec.player.team, (f) => f >= 4)) : 0;

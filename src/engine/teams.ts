@@ -182,6 +182,8 @@ export interface TeamDef {
    * two-Star cap). `budget` null = unrestricted; `maxStars` = most Star Players in the squad. Not a rulebook team.
    */
   allStar?: { budget: number | null; maxStars: number };
+  /** A mixed roster drafted by the Sevens All-Star BO3 variant. */
+  bpSeries?: true;
   /** V5.5: League teams — gold pieces in the Treasury (p.89: what the draft did not spend; spent on Inducements, p.94). */
   treasury?: number;
   /**
@@ -343,13 +345,18 @@ export function groupRoom(t: Pick<TeamDef, 'rosterId' | 'players'>, positionId: 
   return room;
 }
 
+function bpPosition(id: string | undefined) {
+  const [prefix, roster, position] = id?.split(':') ?? [];
+  return prefix === 'position' ? findPosition(ROSTER_BY_ID[roster], position) : undefined;
+}
+
 /** Team cost breakdown in gold pieces (players, re-rolls, staff, fans). Sevens teams use the Sevens prices (Spike! 22 p.9). */
 export function teamCost(t: TeamDef): { players: number; rerolls: number; staff: number; fans: number; inducements: number; total: number } {
   const r = t.rosterId ? ROSTER_BY_ID[t.rosterId] : undefined;
   const T = draftTemplate(t);
   // Mercenary Players (p.147): +30,000 gp each, +50,000 gp for their extra Primary skill — part of the Inducements.
   const merc = t.players.reduce((a, p) => a + (p.mercenary ? MERCENARY.extra + (p.mercSkill ? MERCENARY.skillCost : 0) : 0), 0);
-  const players = t.players.reduce((a, p) => a + (p.star ? 0 : findPosition(r, p.positionId)?.cost ?? 0), 0);
+  const players = t.players.reduce((a, p) => a + (p.star ? 0 : (t.bpSeries ? bpPosition(p.positionId) : findPosition(r, p.positionId))?.cost ?? 0), 0);
   const rerolls = (t.variant === 'sevens' ? SEVENS_DRAFT.rerollCost : r?.rerollCost ?? 0) * t.rerolls;
   const staff = (t.apothecary ? T.apothecaryCost : 0) + t.assistantCoaches * T.assistantCost + t.cheerleaders * T.cheerleaderCost;
   // Matched Play (Tournament) teams start with 0 Dedicated Fans and buy every one (p.110, Spike! 22 p.18).
@@ -533,6 +540,42 @@ function allStarAddReason(t: TeamDef, id: string): string | null {
   return null;
 }
 
+function bpSeriesTeamIssues(t: TeamDef, out: TeamIssue[]): TeamIssue[] {
+  const error = (text: string) => out.push({ level: 'error', text });
+  if (t.kind !== 'tournament' || t.variant !== 'sevens' || t.play !== 'exhibition' || t.rosterId || t.allStar)
+    error('A series squad must be a mixed Sevens Exhibition team.');
+  if (t.players.length < SEVENS_DRAFT.minPlayers || t.players.length > SEVENS_DRAFT.maxPlayers)
+    error('A series squad needs between 7 and 11 players.');
+  if (t.rerolls > DRAFT_TEMPLATE.maxRerolls) error('Team Re-rolls: 0-8.');
+  if (t.apothecary || t.assistantCoaches || t.cheerleaders || t.dedicatedFans !== 1 || Object.values(t.inducements ?? {}).some(Boolean))
+    error('A series squad only buys players and Team Re-rolls.');
+  const seen = new Set<string>();
+  const counts = new Map<string, number>();
+  for (const p of t.players) {
+    if (p.unavailable || p.mercenary || p.journeyman || p.boughtSkill || p.veteran || p.captain)
+      error(`#${p.number} must use their draft profile.`);
+    const original = p.star ? STAR_BY_ID[p.star] : bpPosition(p.positionId);
+    if (!original || p.ma !== original.ma || p.st !== original.st || p.ag !== original.ag ||
+        p.pa !== original.pa || p.av !== original.av || JSON.stringify(p.skills) !== JSON.stringify(original.skills) ||
+        JSON.stringify(p.keywords) !== JSON.stringify(original.keywords)) {
+      error(`#${p.number} must use a published player profile.`);
+      continue;
+    }
+    if (p.star) {
+      const star = STAR_BY_ID[p.star];
+      if (seen.has(star.id) || !starSupported(star.id) || (star.pair && !t.players.some(q => q.star === star.pair)))
+        error(`#${p.number} ${star.name} is an invalid Star Player hire.`);
+      seen.add(star.id);
+    } else {
+      const id = p.positionId!;
+      const count = (counts.get(id) ?? 0) + 1;
+      counts.set(id, count);
+      if (count > Number(bpPosition(id)!.qty.split('-')[1])) error(`${p.name} exceeds their position limit.`);
+    }
+  }
+  return out;
+}
+
 /** Checks of an All-Star squad. */
 function allStarIssues(t: TeamDef, out: TeamIssue[]): TeamIssue[] {
   const a = t.allStar!;
@@ -667,6 +710,7 @@ export function validateTeamDef(t: TeamDef): TeamIssue[] {
   // initial draft, so the check stays silent for it; the eleven-player floor is enforced elsewhere (never below 11).
   const evolvedLeague = t.kind === 'league' && (!!t.sppMatches?.length || t.players.some((p) => (p.spp ?? 0) > 0 || !!p.advancements?.length));
   if (insig > t.players.length - insig && t.variant !== 'sevens' && !evolvedLeague) out.push({ level: 'error', text: `${insig} players with Insignificant: ${t.kind === 'league' ? 'an initial League Team Draft List' : 'a Team Draft List'} may not include more of them than players without it (p.129). A League team may exceed this later by hiring and firing (FAQ May 2026).` });
+  if (t.bpSeries) return bpSeriesTeamIssues(t, out);
   if (t.allStar) return allStarIssues(t, out);
   leagueIssues(t, out);
   captainIssues(t, out);

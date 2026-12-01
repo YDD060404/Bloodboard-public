@@ -27,7 +27,7 @@ for (const [source, target] of Object.entries(catalogue)) {
 }
 writeFileSync(join(web, 'language.js'), '(() => {\n"use strict";\nconst CATALOG = ' + JSON.stringify(catalogue) + ';\n' + readFileSync(join(root, 'localization/zh-CN/runtime.js'), 'utf8') + '\n})();\n');
 await bundle('src/ui/main.ts', 'dist/web/app.js', { format: 'iife' });
-cpSync(join(root, 'src/ui/index.html'), join(web, 'index.html')); cpSync(join(root, 'src/ui/styles.css'), join(web, 'app.css'));
+cpSync(join(root, 'src/ui/index.html'), join(web, 'index.html')); writeFileSync(join(web, 'app.css'), ['styles.css', 'bp-arena.css'].map(name => readFileSync(join(root, 'src/ui', name), 'utf8')).join('\n'));
 for (const name of GAME_ART_FILES) cpSync(join(root, 'src/ui/art', name), join(web, name));
 cpSync(join(root, 'ai'), join(web, 'ai'), { recursive: true });
 const coaches = readdirSync(join(root, 'ai')).filter(n => /\.(js|json)$/i.test(n)).sort().map(name => ({ name, text: readFileSync(join(root, 'ai', name), 'utf8') }));

@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 import { PROTOCOL, Room, newCode } from './room.mjs';
 import { fileStore, storeFromEnv } from './store.mjs';
 import { createSoloAi, SOLO_BODY_LIMIT } from './solo-ai.mjs';
+import { applyBPAction, bpView, createBPService, supportsBP } from './bp-room.mjs';
+import { runBPFixture } from './bp-fixture.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.map': 'application/json' };
@@ -50,7 +52,7 @@ export async function createServer(opts = {}) {
       : head.rulesHash === legacyHash ? legacyEngine
       : null;
     if (!selected) throw new Error('No installed engine matches this room journal.');
-    const loaded = Room.resume({ engine: selected, code, lines: records });
+    const loaded = Room.resume({ engine: selected, code, lines: records, seed: opts.seed });
     loaded.store = store;
     return loaded;
   }
@@ -69,7 +71,9 @@ export async function createServer(opts = {}) {
         // Render now routes here; the previous process has drained. Discard the
         // boot-time snapshot, including any actions durably accepted since boot.
         const latest = await store.load();
-        room = restoreStoredRoom(latest);
+        const recovered = restoreStoredRoom(latest);
+        bpService.stop();
+        room = recovered;
         if (!latest.length) {
           room.open();
           const check = await room.tx(() => undefined);
@@ -79,6 +83,7 @@ export async function createServer(opts = {}) {
         resumedFrom = latest.length ? `${store.label} (${latest.length} records, revision ${room.rev})` : null;
         await promoteEmptyLegacyLobby();
         handover = false;
+        bpService.sync();
       } catch (error) {
         console.error('Could not complete durable room handover:', error.message);
       } finally {
@@ -94,7 +99,7 @@ export async function createServer(opts = {}) {
     handover = !!legacyEngine && handoverMs > 0 && !completedHandover(lines);
     if (lines.length) resumedFrom = `${store.label} (${lines.length} records, revision ${room.rev})`;
     else if (!handover) { room.open(); const o = await room.tx(() => undefined); if (o && o.ok === false) throw new Error(o.message); }
-  } else if (opts.resume) { room = Room.resume({ engine, code, journal: opts.resume }); resumedFrom = opts.resume; }
+  } else if (opts.resume) { room = Room.resume({ engine, code, journal: opts.resume, seed: opts.seed }); resumedFrom = opts.resume; }
   else {
     const journal = opts.journalDir ? join(opts.journalDir, `room-${Date.now().toString(36)}.jsonl`) : null;
     room = new Room({ engine, code, journal, seed: opts.seed }); room.open();
@@ -121,6 +126,12 @@ export async function createServer(opts = {}) {
   const graceMs = opts.completedGraceMs ?? 60_000;
   if (!Number.isFinite(graceMs) || graceMs <= 0) throw new Error('completedGraceMs must be positive.');
   const now = opts.now ?? Date.now;
+  const bpNow = opts.bpNow ?? Date.now;
+  const bpService = createBPService({
+    getRoom: () => room, mutate, blocked: () => handover || recoveryRequired || expired,
+    runFixture: opts.bpFixture ?? runBPFixture, now: bpNow,
+  });
+
   const reopenAt = () => room.completedAt === null ? null : room.completedAt + graceMs;
   async function archiveRoom(automatic = false) {
     const old = room;
@@ -143,6 +154,7 @@ export async function createServer(opts = {}) {
         await activeStore.replaceJournal([header]);
       }
       fresh.store = activeStore;
+      bpService.stop();
       room = fresh; resumedFrom = null;
       old._broadcast({ type: 'error', code: 'room_reset', automatic, message: automatic ? 'Full time: the match was archived after one minute. Join again to start a fresh match.' : 'The host archived the old room. Join again to start a fresh match.' });
       return { status: 200, body: { ok: true, archived: !!activeStore } };
@@ -162,7 +174,7 @@ export async function createServer(opts = {}) {
     }
     return null;
   }
-  if (!handover) await promoteEmptyLegacyLobby();
+  if (!handover) { await promoteEmptyLegacyLobby(); bpService.sync(); }
   let closing = false;
   async function closeFinishedRoom() {
     if (handover || closing || recoveryRequired || expired || reopenAt() === null || now() < reopenAt()) return;
@@ -225,7 +237,7 @@ export async function createServer(opts = {}) {
         res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' });
         return res.end();
       }
-      if (url.pathname === '/api/ping') return send(res, 200, { bloodboardLan: true, application: 'Broadboard Online', roomLifecycle: 1, ...(legacyEngine ? { roomUiPath: roomUiPath(), handover } : {}), protocol: PROTOCOL, version: room.fingerprint.version, rulesHash: room.fingerprint.rulesHash, started: room.started, seats: room.seatsView(), room: room.id, mode, secure: isSecure(req), expired, recoveryRequired, idleMinutes: idleMs / 60_000, over: room.started && room.state.phase === 'fullTime', reopenAt: reopenAt(), rev: room.rev, store: store ? { kind: store.kind, durable: !!store.durable } : { kind: 'file', durable: false }, bootedAt, resumedFrom: resumedFrom ? true : false });
+      if (url.pathname === '/api/ping') return send(res, 200, { bloodboardLan: true, application: 'Broadboard Online', roomLifecycle: 1, ...(legacyEngine ? { roomUiPath: roomUiPath(), handover } : {}), protocol: PROTOCOL, version: room.fingerprint.version, rulesHash: room.fingerprint.rulesHash, ...(supportsBP(room) && !legacyRoom() ? { bpSeries: true } : {}), started: room.started, seats: room.seatsView(), room: room.id, mode, secure: isSecure(req), expired, recoveryRequired, idleMinutes: idleMs / 60_000, over: room.started && !room.inProgress, reopenAt: reopenAt(), rev: room.rev, store: store ? { kind: store.kind, durable: !!store.durable } : { kind: 'file', durable: false }, bootedAt, resumedFrom: resumedFrom ? true : false });
       if (recoveryRequired && url.pathname.startsWith('/api/') && url.pathname !== '/api/ping') return send(res, 503, { ok: false, code: 'recovery_required', message: 'Reset confirmation was interrupted. The journal is preserved; the owner must restart the server to recover its durable state.' });
       if (url.pathname === '/api/join' && req.method === 'POST') {
         const b = await readBody(req, 16_000);
@@ -241,6 +253,21 @@ export async function createServer(opts = {}) {
         const r = await mutate(() => room.tx(() => room.start({ token: b.token, state: b.state })));
         return send(res, r.ok ? 200 : r.code === 'store_unavailable' ? 503 : r.code === 'forbidden' ? 403 : 422, r);
       }
+      if (url.pathname === '/api/bp' && req.method === 'POST') {
+        const b = await readBody(req, 4_000);
+        const reply = await mutate(async () => {
+          if (legacyRoom()) return { ok: false, code: 'bp_unavailable', message: 'This room uses an earlier rules revision.' };
+          const current = room;
+          const r = await current.tx(() => applyBPAction(current, b, bpNow()));
+          bpService.sync();
+          return r.ok ? { ...r, bp: bpView(current, bpNow()) } : r;
+        });
+        const status = reply.ok ? 200 : {
+          unauthorized: 401, forbidden: 403, spectator: 403, not_your_turn: 403, illegal: 422,
+          stale: 409, waiting_for_peer: 409, not_started: 409, already_started: 409, bp_unavailable: 409, store_unavailable: 503,
+        }[reply.code] ?? 400;
+        return send(res, status, reply);
+      }
       if (url.pathname === '/api/command' && req.method === 'POST') {
         const b = await readBody(req, 64_000);
         const r = await mutate(() => room.tx(() => room.command(b)));
@@ -251,7 +278,7 @@ export async function createServer(opts = {}) {
         const b = await readBody(req, 2_000);
         const result = await mutate(async () => {
           if (room.seatOf(b.token) !== 'A') return { status: 403, body: { ok: false, code: 'forbidden', message: 'Only Player 1 can archive and reopen this room.' } };
-          const live = room.started && room.state.phase !== 'fullTime';
+          const live = room.inProgress;
           if (live && b.abandon !== true) return { status: 409, body: { ok: false, code: 'match_in_progress', message: 'Confirm abandonment before reopening an unfinished match.' } };
           return archiveRoom();
         });
@@ -269,6 +296,7 @@ export async function createServer(opts = {}) {
       if (url.pathname === '/api/state') {
         const seat = room.seatOf(url.searchParams.get('token'));
         if (!seat) return send(res, 401, { ok: false, code: 'unauthorized', message: 'Unknown seat token.' });
+        if (!legacyRoom() && url.searchParams.get('poll') === '1') room.notePoll(seat);
         return send(res, 200, room.snapshot(seat));
       }
       if (url.pathname === '/api/history') {
@@ -308,15 +336,15 @@ export async function createServer(opts = {}) {
     }
   }
   server.headersTimeout = 15_000; server.requestTimeout = 30_000;
-  const idleTimer = idleMs ? setInterval(() => { if (!expired && Date.now() - lastActivity > idleMs) { expired = true; room.close?.(); for (const sk of sockets) sk.destroy(); } }, 30_000) : null;
+  const idleTimer = idleMs ? setInterval(() => { if (!expired && Date.now() - lastActivity > idleMs) { expired = true; bpService.stop(); room.close?.(); for (const sk of sockets) sk.destroy(); } }, 30_000) : null;
   idleTimer?.unref?.();
   const finishedTimer = setInterval(() => { void closeFinishedRoom().catch(() => undefined); }, opts.completedPollMs ?? 1000);
   finishedTimer.unref?.();
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
 
   const listen = (port = opts.port ?? 0, host = opts.host ?? '127.0.0.1') => new Promise((ok, no) => { server.once('error', no); server.listen(port, host, () => ok(server.address().port)); });
-  const close = () => new Promise((ok) => { soloAi?.close(); if (handoverTimer) clearTimeout(handoverTimer); if (idleTimer) clearInterval(idleTimer); clearInterval(finishedTimer); for (const s of sockets) s.destroy(); server.close(() => ok()); });
-  return { get room() { return room; }, get reopenAt() { return reopenAt(); }, server, code, listen, close, mode, secure: !!tls, get expired() { return expired; }, expireNow: () => { expired = true; for (const sk of sockets) sk.destroy(); } };
+  const close = () => new Promise((ok) => { expired = true; bpService.stop(); soloAi?.close(); if (handoverTimer) clearTimeout(handoverTimer); if (idleTimer) clearInterval(idleTimer); clearInterval(finishedTimer); for (const s of sockets) s.destroy(); server.close(() => ok()); });
+  return { get room() { return room; }, get reopenAt() { return reopenAt(); }, server, code, listen, close, mode, secure: !!tls, get expired() { return expired; }, expireNow: () => { expired = true; bpService.stop(); for (const sk of sockets) sk.destroy(); } };
 }
 
 function pathToFileUrl(p) { return new URL(`file://${resolve(p)}`).href; }

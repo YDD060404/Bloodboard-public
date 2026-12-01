@@ -133,6 +133,17 @@ export function validateState(v: unknown): string[] {
           !Object.entries(m.missedForInjury).every(([side, ids]) => (side === 'A' || side === 'B') && isStringList(ids)))) {
         e.push('state.match.missedForInjury must contain team player ID lists');
       }
+      const opening = isObj(m.options) ? m.options.bpOpening : undefined;
+      if (opening !== undefined && (!sevens || !isObj(opening) || ![opening.A, opening.B].every(numbers =>
+        Array.isArray(numbers) && numbers.length === 7 && new Set(numbers).size === 7 &&
+        numbers.every(n => isInt(n) && n > 0 && n <= 11)))) {
+        e.push('state.match.options.bpOpening must specify seven distinct shirt numbers per Sevens team');
+      }
+      const suppressors = isObj(m.options) ? m.options.bpLonerSuppressors : undefined;
+      if (suppressors !== undefined && (!sevens || m.kind !== 'tournament' || !opening || !isObj(suppressors) ||
+        ![suppressors.A, suppressors.B].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0))) {
+        e.push('state.match.options.bpLonerSuppressors must specify two nonnegative counts for a Sevens draft match');
+      }
       const overtime = isObj(m.options) ? m.options.overtime : undefined;
       if (overtime !== undefined && typeof overtime !== 'boolean') e.push('state.match.options.overtime must be a boolean');
       if (m.half === 3 && (overtime !== true || !isObj(v.turn) || v.turn.half !== 3)) e.push('extra time requires overtime enabled and matching turn period');

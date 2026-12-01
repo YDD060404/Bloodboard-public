@@ -17,10 +17,11 @@ import { armDrag, dragging, setDragHooks } from './drag';
 import { editorDeleteSelected, renderSetupSide, undoEditorDelete } from './setup';
 import { removeTeamPlayer, renderTeams, undoTeamEdit } from './teams';
 import { renderMatchSetup } from './matchsetup';
+import { isBPBoard, renderBP, renderBPBoardBanner, restoreBP } from './bp-series';
 import { loadAIFolder, loadedCoachReport } from './aiload';
 import { loadEngineSettings } from './enginepool';
 import { syncSetup } from './setupPrefs';
-import { atSafeBoundary, computerCoaches, computerOf, computerToAct, controlledElsewhere, driveComputer, togglePause } from './computer';
+import { atSafeBoundary, computerCoaches, computerOf, computerToAct, controlledElsewhere, installComputerDriver, togglePause } from './computer';
 import { listCoaches, waitingFor } from '../ai/index';
 import { observe } from './strategy';
 import { renderTray } from './tray';
@@ -80,6 +81,7 @@ function practiceCard(app: App): HTMLElement | null {
 
 export function boot(root: HTMLElement): App {
   const app = new App(initialGame());
+  restoreBP(app);
   app.st.ctx = { kind: 'practice', name: EXAMPLES[0].name, start: E.cloneState(app.game) };
   app.st.docName = EXAMPLES[0].name;
   app.onExecuted = (res) => lessonAfterExecution(app, res);
@@ -431,13 +433,15 @@ export function boot(root: HTMLElement): App {
     sh.style.display = onBoard ? 'none' : '';
     clear(sh);
     if (!onBoard) {
-      sh.appendChild(app.st.screen === 'home' ? renderHome(app) : app.st.screen === 'learn' ? renderLearn(app) : app.st.screen === 'teams' ? renderTeams(app) : renderMatchSetup(app));
+      sh.appendChild(app.st.screen === 'home' ? renderHome(app) : app.st.screen === 'learn' ? renderLearn(app) : app.st.screen === 'teams' ? renderTeams(app) : app.st.screen === 'bpSeries' ? renderBP(app) : renderMatchSetup(app));
     } else {
       if (app.st.ctx.kind === 'match') ensureDraft(app);
       const sw = $('.scorewrap');
       const focusedScoreControl = sw.contains(document.activeElement) ? document.activeElement?.id : '';
       clear(sw);
       sw.appendChild(renderScoreboard(app));
+      const series = renderBPBoardBanner(app);
+      if (series) sw.appendChild(series);
       if (focusedScoreControl) document.getElementById(focusedScoreControl)?.focus({ preventScroll: true });
       const tray = $('.trayhost');
       const focusedTrayControl = tray.contains(document.activeElement) ? document.activeElement?.id : '';
@@ -1163,11 +1167,13 @@ export function boot(root: HTMLElement): App {
     }
   };
 
-  app.onChange(render);
+  installComputerDriver(app);
   initPitchInput();
   const restoreMatch = installMatchRecovery(app);
-  // The computer opponent acts after a render when it is its turn to.
-  app.onChange(() => driveComputer(app));
+  app.onChange(render);
+  new MutationObserver(() => {
+    if (app.st.screen === 'bpSeries' || app.st.screen === 'home' || isBPBoard(app)) render();
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
   render();
   void Promise.allSettled([restoreLan(app), aiLoaded]).then(restoreMatch);
   void openPractice;

@@ -1,3 +1,5 @@
+import { TACTICAL_COACH } from './tactical-id';
+import { tacticalPicker, tacticalMove } from './tactical';
 /**
  * The computer opponent in the interface, and the move advisor.
  *
@@ -57,7 +59,7 @@ export const coachRef = (e: CoachEntry): CoachRef => ({ ai: e.id, name: e.name, 
 
 /** Every computer-coached team of the match on the board (none, one, or both — a match to watch). */
 export function computerCoaches(app: App, g: GameState = app.game): CoachCfg[] {
-  if (app.st.ctx.kind !== 'match' || !g.match) return [];
+  if (app.st.ctx.kind !== 'match' || !g.match || app.lan?.active) return [];
   const out: CoachCfg[] = [];
   for (const t of ['A', 'B'] as TeamId[]) {
     const c = E.coachOf(g, t);
@@ -84,7 +86,7 @@ export function isComputerTeam(app: App, t: TeamId | null | undefined): boolean 
 
 /** V7-05/12: a team whose coach sits at the other end of a network match (or any team, for a spectator): this client sends nothing for it. */
 export function remoteHeld(app: App, t: TeamId | null | undefined): boolean {
-  return !!app.lan?.active && !!t && t !== app.lan.mySeat;
+  return !!app.lan?.active && !!t && (app.lan.readOnlyBP || t !== app.lan.mySeat);
 }
 
 /** Controls for `t` are not offered on this device (a computer coach or another device's coach). */
@@ -122,7 +124,7 @@ function speedOf(app: App) {
 // ---------------------------------------------------------------------------
 
 let timer: ReturnType<typeof setTimeout> | null = null;
-let running = false;
+let running: GameState | null = null;
 let token = 0;
 
 /**
@@ -136,8 +138,8 @@ function schedule(app: App, fn: () => void, ms: number) {
   if (timer) return;
   timer = setTimeout(() => {
     timer = null;
-    fn();
-    if (!running) driveComputer(app);
+    try { fn(); }
+    finally { if (!running) driveComputer(app); }
   }, ms);
 }
 
@@ -146,7 +148,7 @@ export function interruptComputer(app: App) {
   token++;
   if (timer) clearTimeout(timer);
   timer = null;
-  running = false;
+  running = null;
   app.st.computer.thinking = false;
   app.st.computer.progress = null;
 }
@@ -284,11 +286,32 @@ export function takeBack(app: App, team: TeamId) {
   requestCoachChange(app, team, null, `You coach ${app.game.teams[team].name} again.`);
 }
 
-/** Called after every render: applies coach changes at safe boundaries and lets the computer act when it is its turn to. */
-export function driveComputer(app: App) {
+/** Wake from match state changes independently of DOM drawing. */
+export function installComputerDriver(app: App): void {
+  let queued = false;
+  const wake = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      driveComputer(app);
+    });
+  };
+  app.onChange(wake);
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('focus', wake);
+}
+
+function computerSuspended(app: App): boolean {
+  return !app.lan?.active && (app.localComputerSuspended || (document.hidden && app.store.kind !== 'native'));
+}
+
+/** Apply coach changes at safe boundaries and dispatch the current computer step. */
+function driveComputer(app: App) {
   const cs = app.st.computer;
   if (app.st.screen !== 'board' || app.st.ctx.kind !== 'match') return;
-  if (!app.lan?.active && (document.hidden || app.localComputerSuspended)) return;
+  if (computerSuspended(app)) return;
+  if (running && running !== app.game) interruptComputer(app);
   if (applyPendingChanges(app) || endTakeovers(app)) return;
   if (!computerCoaches(app).length || app.st.modal) return;
   const sp = speedOf(app);
@@ -327,20 +350,45 @@ const reportedMissing = new Set<string>();
 function startThinking(app: App) {
   const game = app.game;
   const c = coachFor(app, waitingFor(game));
-  if (!c || document.hidden || app.localComputerSuspended || app.st.computer.paused || !computerToAct(app) || app.playbackActive() || app.st.modal || Object.keys(app.st.computer.changes ?? {}).length) return;
+  if (!c || computerSuspended(app) || app.st.computer.paused ||
+      !computerToAct(app) || app.playbackActive() || app.st.modal) return;
+  // A queued coach change can only happen after the current decision is resolved.
+  if (!game.pending && Object.keys(app.st.computer.changes ?? {}).length) return;
   const mine = ++token;
-  running = true;
+  running = game;
   app.st.computer.thinking = true;
-  app.emit();
-  if (c.missing && !reportedMissing.has(c.ai)) {
-    reportedMissing.add(c.ai);
-    app.toast(`The AI file “${c.name}${c.version ? ` ${c.version}` : ''}” (id ${c.ai}) chosen for ${game.teams[c.team].name} is not installed on this computer — ${aiLabel(c.entry)} plays instead. Change the coach in the Coaches card.`, 'error');
-  }
+  // Drawing the status or a warning must never prevent the request from starting.
+  queueMicrotask(() => {
+    if (mine !== token || running !== game) return;
+    if (c.missing && !reportedMissing.has(c.ai)) {
+      reportedMissing.add(c.ai);
+      app.toast(`The AI file “${c.name}${c.version ? ` ${c.version}` : ''}” (id ${c.ai}) chosen for ${game.teams[c.team].name} is not installed on this computer — ${aiLabel(c.entry)} plays instead. Change the coach in the Coaches card.`, 'error');
+    } else {
+      app.emit();
+    }
+  });
   // Strategy modules decide in their own worker (strategy.ts); parameter files configure the built-in algorithm.
+  if (c.entry === TACTICAL_COACH) {
+    const stale = () => mine !== token || app.game !== game;
+    void tacticalMove(app, game, c.team, stale, false, !!c.takeover).then((mv) => {
+      if (stale()) return;
+      running = null;
+      app.st.computer.thinking = false;
+      apply(app, game, c, mv);
+    }).catch((error: Error) => {
+      if (stale()) return;
+      running = null;
+      app.st.computer.thinking = false;
+      app.st.computer.paused = true;
+      app.toast('战术教练已暂停 · ' + error.message, 'error');
+      app.emit();
+    });
+    return;
+  }
   if (c.entry.kind === 'strategy' && c.entry.code) {
     void strategyMove(app, game, c).then((mv) => {
       if (mine !== token || app.game !== game) return;
-      running = false;
+      running = null;
       app.st.computer.thinking = false;
       if (!mv) return app.emit();
       apply(app, game, c, mv);
@@ -348,7 +396,7 @@ function startThinking(app: App) {
     return;
   }
   const finishBuiltin = (mv: AIMove | null) => {
-    running = false;
+    running = null;
     app.st.computer.thinking = false;
     if (!mv) {
       app.emit();
@@ -362,7 +410,7 @@ function startThinking(app: App) {
     const slice = () => {
       if (mine !== token) return;
       if (app.game !== game) {
-        running = false;
+        running = null;
         return;
       }
       const t0 = performance.now();
@@ -380,7 +428,7 @@ function startThinking(app: App) {
   void builtinMoveInWorker(game, c.team, c.entry.profile, () => mine !== token || app.game !== game).then((mv) => {
     if (mine !== token) return;
     if (app.game !== game) {
-      running = false;
+      running = null;
       return;
     }
     if (mv === undefined) sliced();
@@ -398,7 +446,7 @@ function record(app: App, rec: ComputerRecord) {
 function apply(app: App, game: GameState, c: CoachCfg, mv: AIMove) {
   const before = app.game;
   applyMove(app, game, c, mv);
-  if (c.entry.kind !== 'strategy') return;
+  if (c.entry.kind !== 'strategy' || c.entry === TACTICAL_COACH) return;
   const after = app.game;
   if (after === before || after.log.length <= before.log.length) return;
   const m = lastStrategyMeta();
@@ -515,7 +563,7 @@ export function renderComputerCard(app: App): HTMLElement | null {
     : cs.paused
       ? h('span', { class: 'pill warn', id: 'computer-paused' }, 'Paused')
       : acting
-        ? h('span', { class: 'pill live' }, app.playbackActive() ? 'Rolling…' : 'Playing')
+        ? h('span', { class: 'pill live' }, app.playbackActive() ? 'Rolling…' : g.pending ? 'Waiting' : 'Playing')
         : h('span', { class: 'pill' }, g.phase === 'fullTime' ? 'Full time' : 'Waiting');
   const coachLine = (c: CoachCfg) =>
     h(
@@ -682,6 +730,7 @@ export function renderCoachesCard(app: App): HTMLElement | null {
             : null,
         ),
       );
+      if (isComp && curId === TACTICAL_COACH.id) row.appendChild(tacticalPicker(app,t));
     }
     card.appendChild(row);
   }
@@ -746,7 +795,7 @@ export function canAdvise(app: App): boolean {
   return !isComputerTeam(app, waitingFor(g));
 }
 
-const RELEASE_COACH_IDS = ['bloodboard-balanced', 'hopeful-1-5-9-gpt', 'hopeful-2-5-s4-37u-c-unified'];
+const RELEASE_COACH_IDS = [TACTICAL_COACH.id, 'bloodboard-balanced', 'hopeful-1-5-9-gpt', 'hopeful-2-5-s4-37u-c-unified'];
 
 /** The advisory coach's AI file (the chosen one, or the fallback when it is not installed). */
 export function advisoryCoach(app: App): { entry: CoachEntry; missing: boolean } {
@@ -773,11 +822,12 @@ export function advisorSelect(app: App, id: string): HTMLElement {
   const files = usableCoaches(fmtOf(app.game)).filter((f) => RELEASE_COACH_IDS.includes(f.id));
   if (!files.length) return h('span', { class: 'small warn', id }, 'No AI file is installed.');
   const cur = advisoryCoach(app).entry;
-  return h(
+  const select = h(
     'select',
     { id, class: 'small', 'aria-label': 'Advisory coach (AI file)', title: 'The AI file that advises you (AI Focus) and takes over when you ask it to', onchange: (e: Event) => setAdvisoryCoach(app, (e.target as HTMLSelectElement).value) },
     files.map((f) => h('option', { value: f.id, selected: f.id === cur.id }, aiLabel(f))),
   );
+  return cur === TACTICAL_COACH ? h('div',null,select,tacticalPicker(app,'advisor')) : select;
 }
 
 /**
@@ -810,6 +860,10 @@ export function runAdvisor(app: App) {
     }
     app.emit();
   };
+  if (entry === TACTICAL_COACH) {
+    void tacticalMove(app,game,team,stale,true).then(mv => done(mv.type === 'action' ? mv.decision : null)).catch((e: Error) => done(null,e.message));
+    return;
+  }
   if (entry.kind === 'strategy' && entry.code) {
     void strategyDecide(game, team, entry, (why) => st.notes.push(why), stale, undefined, undefined, true).then((mv) => done(mv && mv.type === 'action' ? mv.decision : null, 'the strategy module gave no advice'));
     return;

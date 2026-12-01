@@ -77,9 +77,15 @@ export interface SetupIssue {
   text: string;
 }
 
+function bpOpening(s: GameState, team: TeamId): readonly number[] | undefined {
+  return s.phase === 'driveSetup' && s.match?.drive === 1 ? s.match.options.bpOpening?.[team] : undefined;
+}
+
 /** Players of a team who may be set up for the Drive. */
 export function setupCandidates(s: GameState, team: TeamId): Player[] {
-  return s.players.filter((p) => p.team === team && (p.location === 'pitch' || p.location === 'reserves') && !p.benched);
+  const opening = bpOpening(s, team);
+  return s.players.filter((p) => p.team === team && (p.location === 'pitch' || p.location === 'reserves') &&
+    !p.benched && (!opening || opening.includes(p.number)));
 }
 
 /** Check one team's set-up for the Drive (p.47; Blood Bowl Sevens: Spike! 22 p.10). */
@@ -99,6 +105,7 @@ export function validateDriveSetup(s: GameState, team: TeamId, opts: { swarming?
     if (!p.pos || !inBounds(p.pos)) out.push({ level: 'error', text: `#${p.number} is off the pitch.` });
     else if (!inOwnHalf(team, p.pos)) out.push({ level: 'error', text: R.source ? `#${p.number} is outside your area: set up between your End Zone and your Line of Scrimmage — never in No Man's Land (${pg}).` : `#${p.number} is in the opponent's half: set up in your own half (p.47).` });
     if (p.benched) out.push({ level: 'error', text: `#${p.number} cannot play this Drive (${p.benchedWhy ?? 'Sweltering Heat'}).` });
+    if (bpOpening(s, team) && !cands.includes(p)) out.push({ level: 'error', text: `#${p.number} was not named in the opening lineup.` });
   }
   // Team Captain (p.155): must be fielded if able.
   const cap = cands.find((p) => p.captain);
@@ -255,6 +262,16 @@ export function createMatch(kind: MatchKind, a: TeamDef, b: TeamDef, options: Ma
     if (kind === 'league' && t.variant === 'sevens') {
       if (t.kind !== 'league') errors.push(`${label} (${t.name}) must be a Sevens League team.`);
       if (t.sevensLeague?.pending || t.sevensLeague?.redraft) errors.push(`${label} (${t.name}) must finish its pending League steps.`);
+    }
+  }
+  if (a.bpSeries || b.bpSeries || options.bpOpening) {
+    if (!a.bpSeries || !b.bpSeries) errors.push('A draft series squad needs another draft series squad.');
+    for (const [side, team] of [['A', a], ['B', b]] as const) {
+      const opening = options.bpOpening?.[side];
+      if (!Array.isArray(opening) || opening.length !== 7 || new Set(opening).size !== 7 ||
+          !opening.every(number => team.players.some(p => p.number === number))) {
+        errors.push(`${team.name}: select seven players for the opening lineup.`);
+      }
     }
   }
   if ((a.variant ?? 'standard') !== (b.variant ?? 'standard')) errors.push('A Blood Bowl Sevens team can only play another Sevens team (and a standard team another standard team).');

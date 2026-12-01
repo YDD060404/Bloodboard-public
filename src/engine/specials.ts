@@ -24,9 +24,9 @@ import { askStar, sneakyPair, spendStar, STAR_BY_ID, starReady, starRuleRef } fr
 import { maxRushes } from './move';
 import { interceptAttempt, interceptors, passInfo, passOutcome, useSafePass } from './pass';
 import { foulAppearance, targetReactions } from './reactions';
-import { lonerValue, mascotAvailable, mascotCaptainFree, mascotCheck, proAvailable, rerollFailedProCheck, rollTest, teamRerollsAvailable, useLeaderReroll, useTeamReroll } from './roll';
+import { lonerSuppressorBonus, lonerValue, mascotAvailable, mascotCaptainFree, mascotCheck, proAvailable, rerollFailedProCheck, rollTest, teamRerollsAvailable, useLeaderReroll, useTeamReroll } from './roll';
 import { R } from './rules';
-import { addChomp, canUse, faq2026, ffbParity, hasBall, hasSkill, hasTackleZone, label, other, pitchPlayers, playerAt } from './state';
+import { addChomp, canUse, faq2026, ffbParity, hasBall, hasSkill, hasTackleZone, label, other, pitchPlayers, playerAt, skillValue } from './state';
 import type { Activation, Coord, DecisionOption, Facing, GameState, Player, RuleRef, SpecialId } from './types';
 
 export interface SpecialInfo {
@@ -506,7 +506,7 @@ export function rerollTemplateDie(ctx: Ctx, p: Player, action: 'punt' | 'swoop',
   const kick = punt && canUse(p, 'kick');
   const kickRule = { page: 130, title: 'Kick' };
   const team = ctx.s.teams[p.team];
-  const loner = lonerValue(p);
+  const loner = lonerValue(p, ctx.s);
   const lonerLabel = loner ? ` — Loner ${loner}+ check` : '';
   const rollLabel = `${flightRule.title} ${die}${die === 'direction' ? ' D6' : ''} ${initial}`;
   for (;;) {
@@ -552,12 +552,14 @@ export function rerollTemplateDie(ctx: Ctx, p: Player, action: 'punt' | 'swoop',
     else if (choice === 'leader') useLeaderReroll(ctx, p.team);
     else if (faq2026(ctx.s)) mascotCaptainFree(ctx, p.team);
     if (loner) {
+      const bonus = lonerSuppressorBonus(ctx.s, p);
+      const target = skillValue(p, 'loner') ?? 4;
       const check = rollTest(ctx, {
         kind: 'loner',
         player: p,
-        label: `Loner (${loner}+)`,
-        target: loner,
-        mods: [],
+        label: `Loner (${target}+)`,
+        target,
+        mods: bonus ? [{ label: 'Loner Suppressant', value: bonus }] : [],
         rule: { page: 131, title: 'Loner' },
         teamReroll: false,
         proAllowed: false,

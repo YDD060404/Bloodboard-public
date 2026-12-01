@@ -4,6 +4,7 @@
  */
 import { renderPostGame } from './advance';
 import type { App, SetupDraft } from './app';
+import { isBPBoard } from './bp-series';
 import { h } from './dom';
 import { inducementArtIcon } from './inducement-art';
 import { E, type Coord, type GameState, type Roster, type TeamDef, type TeamId } from './engine-global';
@@ -570,6 +571,10 @@ export function renderMatchPanel(app: App): HTMLElement | null {
     h('span', { class: 'small muted' }, `${m.half === 3 ? 'Extra time' : `Half ${m.half}`} · Drive ${m.drive || '–'}`),
   );
   const card = h('div', { class: 'card matchcard' }, head);
+  if (app.lan?.active && app.lan.readOnlyBP) {
+    card.appendChild(h('p', { class: 'small muted' }, 'Balanced vs Balanced'));
+    return card;
+  }
   // Leagues and team special rules (pp.152-155), e.g. "Norse: Chaos Clash · Favoured of Khorne".
   const lg = (['A', 'B'] as TeamId[]).filter((t) => g.teams[t].league || g.teams[t].specialRules?.length);
   if (lg.length)
@@ -751,7 +756,7 @@ export function renderMatchPanel(app: App): HTMLElement | null {
       if (r?.concession) card.appendChild(h('p', { class: 'small', id: 'concession-result' }, `${name(r.concession.team)} conceded without penalty.`));
       if (m.kind === 'league') card.appendChild(renderPostGame(app));
       if (m.kind !== 'league') card.appendChild(h('p', { class: 'small muted' }, 'Tournament and Exhibition teams do not earn Star Player Points.'));
-      card.appendChild(h('div', { class: 'btnrow' }, h('button', { class: 'btn', id: 'fulltime-new', onclick: () => app.set({ screen: 'newMatch', quickEdit: undefined, setupMode: m.kind === 'league' ? 'league' : m.allStar ? 'allstar' : m.options.play ?? 'exhibition', teamKind: m.kind === 'league' ? 'league' : m.options.play ?? 'exhibition', teamFormat: E.isSevens(g) ? 'sevens' : 'standard' }) }, 'New match'), h('button', { class: 'btn ghost', onclick: () => app.set({ screen: 'home' }) }, 'Home')));
+      if (!isBPBoard(app)) card.appendChild(h('div', { class: 'btnrow' }, h('button', { class: 'btn', id: 'fulltime-new', onclick: () => app.set({ screen: 'newMatch', quickEdit: undefined, setupMode: m.kind === 'league' ? 'league' : m.allStar ? 'allstar' : m.options.play ?? 'exhibition', teamKind: m.kind === 'league' ? 'league' : m.options.play ?? 'exhibition', teamFormat: E.isSevens(g) ? 'sevens' : 'standard' }) }, 'New match'), h('button', { class: 'btn ghost', onclick: () => app.set({ screen: 'home' }) }, 'Home')));
       break;
     }
   }

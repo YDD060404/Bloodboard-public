@@ -2,14 +2,36 @@
 // server and applies the public state and events the server returns. Transport: HTTP + Server-Sent Events from the same origin that served
 // the page (LAN or a tunnel to it). Nothing here touches the online-coach bridge or any credential.
 import type { App } from './app';
+import type { BPWorkspace } from './bp-series';
 import { h } from './dom';
 import { E } from './engine-global';
-import type { ActionInput, ExecutionResult, GameEvent, GameState, LogEntry, TeamId } from '../engine/index';
+import type { ActionInput, BPSeries, ExecutionResult, GameEvent, GameState, LogEntry, TeamId } from '../engine/index';
 import { shell } from './modals';
 import { openSetup } from './matchsetup';
 import { modeCfg } from './setupPrefs';
 
 export type Seat = 'A' | 'B' | 'S';
+export type BPMode = 'balanced' | 'manual';
+export type BPCommand =
+  | { kind: 'create' | 'pass' | 'ready' | 'next' }
+  | { kind: 'choose'; id: string }
+  | { kind: 'preview'; id: string | null }
+  | { kind: 'rerolls' | 'suppressors'; count: number }
+  | { kind: 'opening'; numbers: number[] }
+  | { kind: 'mode'; mode: BPMode };
+export interface NetworkBP {
+  rev: number;
+  boardRev: number;
+  boardSeq: number;
+  series: BPSeries;
+  deadline: number | null;
+  now: number;
+  opening: Record<TeamId, number[]>;
+  ready: Record<TeamId, boolean>;
+  mode: BPMode;
+  board: GameState | null;
+  error?: string | null;
+}
 export interface PeerView { A: { name: string; connected: boolean } | null; B: { name: string; connected: boolean } | null; spectators: number }
 type Command = { kind: 'action'; input: ActionInput } | { kind: 'decision'; choice: { requestId: string; optionId: string } };
 const STORE = 'bloodboard.lan.session.v1';
@@ -34,6 +56,12 @@ export class LanSession {
   started = false;
   hosting = false;
   over = false;
+  bpSupported = false;
+  bp: NetworkBP | null = null;
+  bpView?: BPWorkspace;
+  bpDeadline: number | null = null;
+  private previewQueue: Promise<unknown> = Promise.resolve();
+  get readOnlyBP(): boolean { return this.bp?.series.phase === 'playing' && this.bp.mode === 'balanced'; }
   reopenAt: number | null = null;
   status: 'connecting' | 'online' | 'reconnecting' | 'closed' = 'connecting';
   /** How the server says it is run (lan | internet) and whether the connection is encrypted (HTTPS here or terminated by the host's tunnel). */
@@ -49,6 +77,9 @@ export class LanSession {
   /** The room code is kept in memory only (never saved) so a reset room can be re-joined automatically. */
   private code = '';
   private resetting = false;
+  private readonly polling = new URLSearchParams(location.search).get('poll') === '1';
+  private pollSequence = 0;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private es: EventSource | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private keepTimer: ReturnType<typeof setInterval> | null = null;
@@ -82,6 +113,7 @@ export class LanSession {
     if (!ping.json.bloodboardLan) return { ok: false, message: 'That address is not a Bloodboard match server.' };
     if ((!this.base || this.base === location.origin) && useMatchingRoom(ping.json)) return { ok: false, code: 'matching_client', message: 'Open the compatible room client to use this room.' };
     this.room = String(ping.json.room ?? '');
+    this.bpSupported = ping.json.bpSeries === true;
     this.mode = ping.json.mode === 'internet' ? 'internet' : 'lan'; this.secure = !!ping.json.secure || location.protocol === 'https:' || this.base.startsWith('https://');
     let r = await this.api('/api/join', { code: o.code, seat: o.seat, name: o.name, token: o.token, client: this.clientInfo() });
     for (let i = 0; i < 4 && (r.status === 503 || WAKE_STATUS.has(r.status)); i++) { this.setNote('The match server is busy saving or waking; retrying…'); await sleep(1500 * (i + 1)); r = await this.api('/api/join', { code: o.code, seat: o.seat, name: o.name, token: o.token, client: this.clientInfo() }); }
@@ -132,12 +164,40 @@ export class LanSession {
   connect(): void {
     this.es?.close();
     this.status = this.started ? 'reconnecting' : 'connecting';
+    if (this.polling) {
+      this.stopPolling();
+      void this.poll(this.pollSequence);
+      return;
+    }
     const es = new EventSource(this.url(`/api/events?token=${encodeURIComponent(this.token)}`));
     this.es = es;
     es.onopen = () => { this.status = 'online'; this.retryN = 0; this.note = null; this.app.emit(); };
     // A 502/503 while a free host wakes makes the browser give up on EventSource for good, so reconnecting is done here, with back-off.
     es.onerror = () => { if (this.status === 'closed') return; this.status = 'reconnecting'; es.close(); if (this.es === es) this.es = null; this.app.emit(); this.scheduleReconnect(); };
     es.onmessage = (ev) => { try { this.onMessage(JSON.parse(ev.data) as Record<string, unknown>); } catch (e) { this.lastError = (e as Error).message; } };
+  }
+
+  private stopPolling(): void {
+    this.pollSequence += 1;
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  private async poll(sequence: number): Promise<void> {
+    try {
+      const res = await this.api('/api/state?token=' + encodeURIComponent(this.token) + '&poll=1');
+      if (sequence !== this.pollSequence || this.status === 'closed') return;
+      if (res.status === 401) { this.close(true); return; }
+      if (res.status !== 200) throw new Error('Room snapshot unavailable');
+      this.onMessage(res.json);
+    } catch {
+      if (this.status !== 'closed' && sequence === this.pollSequence && this.status !== 'reconnecting') {
+        this.status = 'reconnecting';
+        this.app.emit();
+      }
+    }
+    if (sequence === this.pollSequence && this.status !== 'closed')
+      this.pollTimer = setTimeout(() => void this.poll(sequence), this.status === 'online' ? 1250 : 2500);
   }
 
   private scheduleReconnect(): void {
@@ -150,7 +210,7 @@ export class LanSession {
     this.reconnecting = true;
     try {
       let r;
-      try { r = await this.api(`/api/state?token=${encodeURIComponent(this.token)}`); } catch { r = null; }
+      try { r = await this.api(`/api/state?token=${encodeURIComponent(this.token)}${this.polling ? '&poll=1' : ''}`); } catch { r = null; }
       if ((this.status as string) === 'closed') return;
       if (r && r.status === 200) { this.onMessage(r.json); this.connect(); return; } // the server (possibly just woken from its store) knows this seat
       if (r && r.status === 401) { await this.lostRoom(); return; }                   // the room was reset or replaced: the saved token is void
@@ -175,7 +235,9 @@ export class LanSession {
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
     if (this.keepTimer) { clearInterval(this.keepTimer); this.keepTimer = null; }
     this.es?.close(); this.es = null;
+    this.stopPolling();
     if (forget) writeSaved(null);
+    if (this.bp && ['bpSeries', 'board'].includes(this.app.st.screen)) this.app.st.screen = 'home';
     this.app.emit();
   }
 
@@ -183,9 +245,19 @@ export class LanSession {
     const app = this.app;
     if ('reopenAt' in m) this.reopenAt = typeof m.reopenAt === 'number' ? m.reopenAt : null;
     if (m.type === 'snapshot') {
-      this.rev = m.rev as number; this.peers = m.seats as PeerView; this.status = 'online';
-      if (m.state) this.adopt(m.state as GameState, m.over === true);
-      else app.emit();
+      const unchanged = this.status === 'online' && this.rev === m.rev && JSON.stringify(this.peers) === JSON.stringify(m.seats);
+      this.peers = m.seats as PeerView;
+      if (m.bp) {
+        const result = this.adoptBP(m.bp as NetworkBP);
+        if (!result && !unchanged) app.emit();
+      } else {
+        this.rev = m.rev as number;
+        this.status = 'online';
+        if (m.state && (!this.polling || !unchanged || !this.boardOpen)) this.adopt(m.state as GameState, m.over === true);
+        else if (!unchanged) app.emit();
+      }
+    } else if (m.type === 'bp' && m.bp) {
+      this.adoptBP(m.bp as NetworkBP);
     } else if (m.type === 'update') {
       if ((m.rev as number) !== this.rev + 1) { void this.resync('missed an update'); return; }
       const r = E.applyWireUpdate(app.game, m as never);
@@ -194,7 +266,7 @@ export class LanSession {
       const state = r.state;
       const res = { status: m.status as ExecutionResult['status'], state, events: (m.events as GameEvent[]) ?? [], ...(m.status === 'awaitingDecision' ? { decision: state.pending?.request } : {}) } as ExecutionResult;
       app.applyRemoteResult(res, String(m.title ?? ''), m.isDecision === true, m.by as TeamId);
-      if (state.phase === 'fullTime') { this.over = true; app.toast('Full time. This room reopens automatically in one minute. Download the verified history from the Network menu.'); }
+      if (state.phase === 'fullTime' && !this.bp) { this.over = true; app.toast('Full time. This room reopens automatically in one minute. Download the verified history from the Network menu.'); }
     } else if (m.type === 'presence') {
       this.peers = m.seats as PeerView; app.emit();
     } else if (m.type === 'error' && m.code === 'room_reset') {
@@ -207,6 +279,85 @@ export class LanSession {
       this.lastError = String(m.message ?? 'error');
       this.close(m.code === 'unauthorized' || m.code === 'seat_released'); app.toast(`Network match: ${this.lastError}`, 'error'); app.emit();
     }
+  }
+
+  private adoptBP(value: NetworkBP): boolean {
+    const prior = this.bp;
+    if (prior && (value.rev < prior.rev || (value.rev === prior.rev && value.boardRev < this.rev) ||
+        (value.rev === prior.rev && value.boardSeq < prior.boardSeq))) return false;
+    const duplicate = prior && value.rev === prior.rev && value.boardSeq === prior.boardSeq &&
+      value.boardRev === prior.boardRev && value.error === prior.error;
+    const previousStatus = this.status;
+    const previousBoardRev = this.rev;
+    this.status = 'online';
+    if (duplicate && previousStatus === 'online') return false;
+    const app = this.app;
+    this.bp = value;
+    this.bpDeadline = value.deadline === null ? null : Date.now() + Math.max(0, value.deadline - value.now);
+    this.started = true;
+    this.over = value.series.phase === 'complete';
+    this.hosting = false;
+    this.rev = value.boardRev;
+    const board = value.board;
+    if (value.series.phase === 'playing' && board && !value.error) {
+      const matchId = board.match?.matchId;
+      if (!this.boardOpen || app.st.matchId !== matchId || app.st.ctx.kind !== 'match' || app.st.screen !== 'board') {
+        this.boardOpen = true;
+        app.st.modal = null;
+        app.openBoard(board, { kind: 'match', matchKind: 'tournament' }, { docName: board.title ?? 'Network BO3', matchId });
+      } else if (value.mode === 'balanced' || value.boardRev !== previousBoardRev || previousStatus !== 'online') app.replaceGame(board, { keepDirty: true });
+      else app.emit();
+      return true;
+    }
+    this.boardOpen = false;
+    if (!prior || prior.series.phase === 'playing' || value.error) app.set({ screen: 'bpSeries', modal: null });
+    else app.emit();
+    return true;
+  }
+
+  previewBP(id?: string): void {
+    const rev = this.bp?.rev;
+    const action: BPCommand = { kind: 'preview', id: id ?? null };
+    this.previewQueue = this.previewQueue.catch(() => undefined).then(async () => {
+      if (this.status === 'online' && this.bp?.rev === rev) await this.requestBP(action, rev ?? 0, true);
+    });
+  }
+
+  async commandBP(action: BPCommand): Promise<boolean> {
+    if (this.busy || this.status !== 'online' || this.seat === 'S') return false;
+    const rev = this.bp?.rev ?? 0;
+    this.busy = true;
+    try {
+      return await this.requestBP(action, rev);
+    } finally {
+      this.busy = false;
+      this.app.emit();
+    }
+  }
+
+  private async requestBP(action: BPCommand, rev: number, quiet = false): Promise<boolean> {
+    const commandId = 'bp-' + (globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
+    const body = { token: this.token, commandId, baseRev: rev, action };
+    const attempts = quiet ? 1 : 2;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        const reply = await this.api('/api/bp', body);
+        if (reply.json.ok === true) {
+          if (!quiet && reply.json.bp) this.adoptBP(reply.json.bp as NetworkBP);
+          return true;
+        }
+        if (reply.status === 503 && attempt + 1 < attempts) { await sleep(500); continue; }
+        if (!quiet) {
+          if (reply.status === 409) await this.resync('draft updated');
+          this.app.toast(String(reply.json.message ?? 'The server refused this draft choice.'), 'error');
+        }
+        return false;
+      } catch {
+        if (attempt + 1 < attempts) { await sleep(400); continue; }
+      }
+    }
+    if (!quiet) this.app.toast('Could not confirm the draft choice. Reconnect to refresh the room.', 'error');
+    return false;
   }
 
   /** (Re)build the board from an authoritative snapshot. */
@@ -224,28 +375,29 @@ export class LanSession {
   async resync(why: string): Promise<void> {
     if (this.resyncing) return;
     this.resyncing = true;
-    try { const r = await this.api(`/api/state?token=${encodeURIComponent(this.token)}`); if (r.status === 200) this.onMessage(r.json); else this.app.toast(`Could not resynchronise (${why}).`, 'error'); }
+    try { const r = await this.api(`/api/state?token=${encodeURIComponent(this.token)}${this.polling ? '&poll=1' : ''}`); if (r.status === 200) this.onMessage(r.json); else this.app.toast(`Could not resynchronise (${why}).`, 'error'); }
     catch { this.app.toast('Lost the connection to the match server; retrying…', 'error'); }
     finally { this.resyncing = false; }
   }
 
   /** Send an intent. The result arrives as an update for everybody (including this client); errors are explained here. */
   async send(c: Command): Promise<boolean> {
-    if (this.seat === 'S') { this.app.toast('Spectators cannot play.', 'error'); return false; }
+    if (this.seat === 'S' || this.readOnlyBP) { this.app.toast('Spectators cannot play.', 'error'); return false; }
     if (this.busy) return false;
     this.busy = true;
     const commandId = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const matchId = this.bp ? this.app.game.match?.matchId : undefined;
     try {
       for (let attempt = 0; attempt < 5; attempt++) {
         let r;
-        try { r = await this.api('/api/command', { token: this.token, commandId, baseRev: this.rev, ...c }); }
+        try { r = await this.api('/api/command', { token: this.token, commandId, matchId, baseRev: this.rev, ...c }); }
         catch { if (attempt === 4) { this.app.toast('The network connection dropped before the server answered. Your command was not lost or doubled: reconnecting.', 'error'); this.status = 'reconnecting'; this.scheduleReconnect(); return false; } await sleep(600 * (attempt + 1)); continue; }
         if (r.status === 503 || WAKE_STATUS.has(r.status)) { // store busy or host waking: the same commandId makes the retry safe (applied exactly once)
           if (attempt === 4) { this.app.toast('The match server could not save your move yet; nothing was changed. Try again in a moment.', 'error'); return false; }
           this.setNote('Saving your move… the server is busy; retrying.'); await sleep(1200 * (attempt + 1)); continue;
         }
         this.setNote(null);
-        if (r.status === 200) return true; // the same commandId is idempotent on the server, so a retry after a lost answer cannot act twice
+        if (r.status === 200) { if (this.polling) await this.resync('draft board'); return true; } // the same commandId is idempotent on the server, so a retry after a lost answer cannot act twice
         const code = String(r.json.code ?? '');
         if (code === 'stale') { this.app.toast('The other coach acted first; your view was refreshed — decide again.', 'error'); await this.resync('stale'); return false; }
         this.app.toast(String(r.json.message ?? `Refused (${code}).`), 'error');
@@ -350,10 +502,16 @@ export function lanModal(app: App) {
       !l.credentialsSaved ? h('p', { class: 'small' }, 'Browser storage is unavailable. Keep this tab open: reconnect credentials are held in memory only and will be lost on reload.') : null,
       l.note ? h('p', { class: 'small', id: 'lan-note', style: 'color:#8a5a00' }, l.note) : null,
       h('p', { class: 'small', id: 'lan-peers' }, peerLine(l.peers)),
+      l.bp ? h('button', { class: 'btn primary', id: 'lan-bp-open', onclick: () => app.set({
+        screen: l.bp?.series.phase === 'playing' && l.bp.board ? 'board' : 'bpSeries', modal: null,
+      }) }, document.documentElement.lang === 'zh-CN' ? '进入全明星 BO3' : 'Open All-Star BO3') : null,
+      l.bpSupported && !l.started && l.seat === 'A' ? h('button', { class: 'btn primary', id: 'lan-bp-create',
+        disabled: !l.peers.B || l.busy, onclick: () => void l.commandBP({ kind: 'create' }),
+      }, document.documentElement.lang === 'zh-CN' ? '创建全明星 BO3' : 'Create All-Star BO3') : null,
       !l.started && l.seat === 'A' ? h('div', null, h('p', { class: 'small' }, 'Set up the match as usual (Exhibition or Tournament, both players Human), then press Start match: it is sent to the server, which runs the dice for both coaches.'),
         h('button', { class: 'btn primary', id: 'lan-setup', onclick: () => { l.hosting = true; const cfg = modeCfg('exhibition'); cfg.p1.controller = 'human'; cfg.p2.controller = 'human'; app.set({ modal: null }); openSetup(app, 'exhibition'); } }, 'Set up the match…')) : null,
       !l.started && l.seat !== 'A' ? h('p', { class: 'small' }, 'Waiting for Player 1 to start the match…') : null,
-      l.started && l.over ? h('a', { class: 'btn', id: 'lan-history', href: l.historyUrl(), download: 'bloodboard-lan-match.history.json' }, 'Download verified history') : null,
+      l.started && l.over && !l.bp ? h('a', { class: 'btn', id: 'lan-history', href: l.historyUrl(), download: 'bloodboard-lan-match.history.json' }, 'Download verified history') : null,
       l.started && l.over && l.reopenAt !== null ? h('p', { class: 'small', id: 'lan-auto-close' }, 'This finished match is archived automatically after one minute. Both seats are released; the room code stays the same. Download the history before leaving.') : null,
       l.started && !l.over ? h('p', { class: 'small muted', id: 'lan-history-note' }, 'The server retains the match journal. Verified export is available at full time; the dice seed remains private while playing.') : null,
       l.seat === 'A' ? h('button', { class: 'btn', id: 'lan-new-match', disabled: l.busy, onclick: () => {
@@ -389,7 +547,14 @@ export function lanModal(app: App) {
     if (joining) return;
     joinError = null; err.textContent = '';
     const base = form.server.trim() || (sameOrigin ? '' : '');
-    if (!sameOrigin && !base) { err.textContent = 'Enter the server address shown by the host (for example http://192.168.1.20:8787).'; return; }
+    if (!sameOrigin) {
+      try {
+        const address = new URL(base);
+        if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password) throw new Error('Unsupported address');
+        location.href = address.href;
+      } catch { err.textContent = 'Enter the http:// or https:// room address shown by the host.'; }
+      return;
+    }
     const s = new LanSession(app); joining = true; app.emit();
     try {
       const r = await s.join({ base, code: form.code.trim(), seat: form.seat, name: form.name.trim() || 'Coach' });
@@ -398,6 +563,13 @@ export function lanModal(app: App) {
     } catch { joinError = 'Connection was not confirmed. Retry; existing saved credentials are retained.'; }
     finally { joining = false; app.emit(); }
   };
+  if (!sameOrigin) return shell(app, document.documentElement.lang === 'zh-CN' ? '打开联机房间' : 'Open a network room', [
+    h('p', { class: 'small' }, document.documentElement.lang === 'zh-CN'
+      ? '粘贴房主发来的地址，浏览器打开后再输入房间码。'
+      : 'Paste the host’s address. Enter the room code after the room opens in your browser.'),
+    h('label', null, document.documentElement.lang === 'zh-CN' ? '房间地址 ' : 'Room address ', inServer), err,
+    h('button', { class: 'btn primary', id: 'lan-join', onclick: go }, document.documentElement.lang === 'zh-CN' ? '打开房间' : 'Open room'),
+  ]);
   return shell(app, 'Broadboard Online — join a room', [
     resume,
     h('p', { class: 'small muted' }, 'On a hosted website, leave Server blank. Both players open this same address and enter the private room code. Player 1 sets up the match; Player 2 joins. Local preview serves one independent test room.'),
